@@ -93,6 +93,7 @@ import {
   type EventFormData,
 } from './components/EventManagerModal';
 import { pullCloudWorkspace } from './sync';
+import { registerServiceWorker } from './pwa';
 
 function getRealNowMin(): number {
   const d = new Date();
@@ -120,6 +121,13 @@ export function App() {
 
   const [realNowMin, setRealNowMin] = useState<number>(getRealNowMin);
   const [undoStack, setUndoStack] = useState<ScheduleSnapshot[]>([]);
+  const [pwaUpdateAction, setPwaUpdateAction] = useState<(() => void) | null>(null);
+
+  useEffect(() => {
+    registerServiceWorker((applyUpdate) => {
+      setPwaUpdateAction(() => applyUpdate);
+    });
+  }, []);
   const [editingStep, setEditingStep] = useState<{
     step: MealStep | null;
     parentItemId?: string;
@@ -3248,6 +3256,7 @@ export function App() {
               />
             ) : rightView === 'prep' ? (
               <PrepAheadView
+                mealItems={orderedMealItems}
                 prepAheadSteps={prepAheadSteps}
                 candidateSteps={prepAheadCandidates}
                 appliances={appliances}
@@ -3257,6 +3266,7 @@ export function App() {
                 suggestLoading={prepSuggestLoading}
                 hasApiKey={Boolean(settings.geminiApiKey.trim())}
                 onHoverDish={setHoveredDish}
+                onEditDish={(item) => setEditingMealItem({ item, target: 'event' })}
                 onSelectStep={(step) => {
                   setSelectedStepId(step.id);
                   setEditingStep({ step });
@@ -3743,6 +3753,29 @@ export function App() {
         <div className="toast-banner" role="status" aria-live="polite">
           <Check size={15} color="var(--accent-sage)" />
           <span>{toastMessage}</span>
+        </div>
+      )}
+
+      {pwaUpdateAction && (
+        <div className="pwa-update-toast" role="status" aria-live="polite">
+          <RefreshCw size={14} color="var(--accent-brass)" />
+          <span>Update ready</span>
+          <button
+            type="button"
+            className="btn btn-primary"
+            style={{ padding: '3px 9px', fontSize: '0.74rem' }}
+            onClick={() => pwaUpdateAction()}
+          >
+            Reload
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ padding: '3px 7px', fontSize: '0.74rem', color: 'var(--bg-canvas)' }}
+            onClick={() => setPwaUpdateAction(null)}
+          >
+            Later
+          </button>
         </div>
       )}
     </div>

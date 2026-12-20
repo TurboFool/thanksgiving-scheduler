@@ -37,7 +37,11 @@ thanksgiving-scheduler/
 ├── PROJECT_OVERVIEW.md         # Full project intent, architecture & scheduler math
 ├── CHANGELOG.md                # Release history (SemVer)
 ├── README.md                   # Quick start & local run instructions
-├── index.html                  # Entry HTML + Google Fonts (Fraunces, Inter, JetBrains Mono)
+├── index.html                  # Entry HTML + Google Fonts + PWA manifest/icon meta tags
+├── public/
+│   ├── manifest.webmanifest    # Installable Web App Manifest
+│   ├── sw.js                   # Static app-shell Service Worker (bypasses /api/* & blob:/data:)
+│   └── *.svg, *.png            # Branded Herb Sage favicon & PWA/Apple touch icons
 ├── functions/
 │   └── api/sync.ts             # Cloudflare Pages Function for R2/KV workspace sync
 └── src/
@@ -50,15 +54,16 @@ thanksgiving-scheduler/
     ├── dishColors.ts           # Dish accent color palette and deterministic color lookup
     ├── defaultData.ts          # Default kitchen appliances (with preheat baselines) & sample menu
     ├── workspace.ts            # Multi-event workspace persistence & migration helpers
-    ├── recipeScaler.ts         # Deterministic ingredient & servings scaler
+    ├── recipeScaler.ts         # Deterministic ingredient/servings scaler & recipe URL validator
     ├── planFormatter.ts        # Clean chronological / per-dish text plan formatter
     ├── audio.ts                # Web Audio API alarm synthesizer & SpeechSynthesis helper
     ├── notifications.ts        # Browser Notification API helper & permission management
+    ├── pwa.ts                  # Production-only Service Worker registration & update prompt helper
     ├── sync.ts                 # Cloudflare R2/KV sync API client
     ├── gemini.ts               # Gemini prompt builder, skill instructions, JSON importer & API client
     └── components/
         ├── DishBoard.tsx       # Default right-pane scrollable dish columns with synced timers/check-offs
-        ├── PrepAheadView.tsx   # Pre-meal-day Prep-Ahead workspace grouped by lead time with live timers
+        ├── PrepAheadView.tsx   # Pre-meal-day Prep-Ahead vertical dish lanes with lead-time filter
         ├── GanttTimeline.tsx   # Optional appliance-lane Gantt chart, SVG dependency arrows, NOW playhead
         ├── EventManagerModal.tsx # Browse, create, edit details/notes, duplicate & delete events
         ├── StepModal.tsx       # Add/edit/duplicate/delete cooking step modal

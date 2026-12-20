@@ -194,3 +194,19 @@ export function findPrimaryCookStep(steps: MealStep[]): MealStep | null {
   return [...pool].sort((a, b) => b.durationMin - a.durationMin)[0];
 }
 
+export function normalizeRecipeUrl(raw?: string): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const candidate = /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

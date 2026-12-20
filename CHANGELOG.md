@@ -5,6 +5,23 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.21.0] — 2026-12-20
+
+### Added
+- **Dish Recipe Links (`src/recipeScaler.ts`, `src/components/DishBoard.tsx`, `src/components/PrepAheadView.tsx`, `src/index.css`)**:
+  - Added `normalizeRecipeUrl()` helper to validate and normalize saved `http://`/`https://` recipe URLs (`MealItem.sourceUrl`).
+  - Added a compact **`Recipe`** external-link pill (with full URL tooltip) in each dish's header card on both the **Dish Board** and **Prep-Ahead** board when a valid URL is saved, always opening safely in a new tab (`target="_blank" rel="noopener noreferrer"`).
+- **Categorized Vertical Dish Lanes on Prep-Ahead Board (`src/components/PrepAheadView.tsx`, `src/App.tsx`, `src/index.css`)**:
+  - Refactored **Prep-Ahead** from flat lead-time grids into side-by-side vertically scrollable dish columns matching the **Dish Board** layout (sticky color-accented headers, course chip, optional `Recipe` link, **Edit** button, and progress bar).
+  - Only displays dishes with matching Prep-Ahead steps, sorted earliest-first (`2+ Days` → `1 Day` → `Flexible`) inside each lane, with a new toolbar **Lead-Time Filter Bar** (`All`, `2+ Days`, `1 Day`, `Flexible` with live counts).
+  - Preserved all Prep-Ahead features: Lead Time `<select>`, refrigeration/storage notes, synced live timers & alarms, `Move to Meal Day`, and the collapsible **Suggested Prep-Ahead Candidates** section below.
+- **Zero-Dependency PWA Support (`public/manifest.webmanifest`, `public/sw.js`, `public/icon.svg`, `public/favicon.svg`, `public/icon-192.png`, `public/icon-512.png`, `public/apple-touch-icon.png`, `src/pwa.ts`, `index.html`, `src/App.tsx`)**:
+  - Added a Web App Manifest, branded Herb Sage vector/PNG icons (including maskable icons and Apple touch icon), and theme-color/iOS standalone meta tags for home-screen installation.
+  - Added a lightweight Service Worker (`thymeline-static-v1`) that caches only the static app shell for offline use while **strictly bypassing** `/api/*` (Cloudflare R2/KV sync), non-`GET`, `blob:`/`data:` (import/export), and cross-origin requests (Gemini API & external recipe links).
+  - Registered `/sw.js` in production builds only with a non-disruptive **"Update ready — Reload / Later"** toast so live cooking timers are never interrupted mid-cook.
+
+---
+
 ## [2.20.0] — 2026-12-20
 
 ### Added

@@ -2165,3 +2165,102 @@ textarea {
   padding-top: 10px;
   border-top: 1px solid var(--border-light);
 }
+
+/* Dish Recipe Link Pill */
+.dish-recipe-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--accent-sage);
+  background: var(--accent-sage-soft);
+  border: 1px solid rgba(47, 107, 79, 0.3);
+  text-decoration: none;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.dish-recipe-link:hover {
+  background: var(--accent-sage);
+  border-color: var(--accent-sage);
+  color: #fff;
+}
+
+/* Prep-Ahead Horizontal Dish Lanes & Lead-Time Filter */
+.prep-lead-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-light);
+}
+
+.prep-lead-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.prep-lead-filter-btn:hover {
+  color: var(--ink-primary);
+}
+
+.prep-lead-filter-btn.active {
+  background: var(--bg-surface);
+  color: var(--accent-sage);
+  box-shadow: var(--shadow-sm);
+}
+
+.prep-ahead-board-scroll {
+  flex-shrink: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 6px;
+  min-height: 240px;
+}
+
+.prep-ahead-board-scroll .dish-board-grid {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 12px;
+  min-width: min-content;
+  height: auto;
+  min-height: 220px;
+}
+
+.prep-ahead-board-scroll .dish-col {
+  flex: 0 0 300px;
+  max-height: min(62vh, 560px);
+}
+
+/* PWA Update Toast */
+.pwa-update-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 13px;
+  border-radius: var(--radius-md);
+  background: var(--ink-primary);
+  color: var(--bg-canvas);
+  font-size: 0.82rem;
+  font-weight: 500;
+  box-shadow: var(--shadow-lg);
+  border: 1px solid rgba(250, 247, 242, 0.16);
+}
+

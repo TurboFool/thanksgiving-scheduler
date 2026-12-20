@@ -4,6 +4,7 @@ import {
   ArrowRightLeft,
   Check,
   Edit3,
+  ExternalLink,
   Filter,
   Flame,
   Pause,
@@ -15,7 +16,7 @@ import {
 } from 'lucide-react';
 import type { Appliance, MealItem, MealStep, ScheduledStep } from '../types';
 import { formatCountdownSec, formatDuration, formatTimeMin } from '../scheduler';
-import { formatWeightLabel } from '../recipeScaler';
+import { formatWeightLabel, normalizeRecipeUrl } from '../recipeScaler';
 import { getDishColorByName } from '../dishColors';
 import { formatDaysBeforeShort, isPrepAheadCandidate } from '../prepAhead';
 
@@ -186,6 +187,22 @@ export const DishBoard: React.FC<DishBoardProps> = ({
                         <Thermometer size={9} /> Safe: {item.safeInternalTempF}°F
                       </span>
                     )}
+                    {(() => {
+                      const recipeUrl = normalizeRecipeUrl(item.sourceUrl);
+                      if (!recipeUrl) return null;
+                      return (
+                        <a
+                          href={recipeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="dish-recipe-link"
+                          title={`Open recipe: ${recipeUrl}`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <ExternalLink size={10} /> Recipe
+                        </a>
+                      );
+                    })()}
                   </div>
                 </div>
                 {maxSlipMin > 0 && (
