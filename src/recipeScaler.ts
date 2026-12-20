@@ -1,3 +1,5 @@
+import type { MealStep, WeightUnit } from './types';
+
 const UNICODE_FRACTIONS: Record<string, string> = {
   '½': '1/2',
   '⅓': '1/3',
@@ -137,3 +139,58 @@ export function scaleServingsLabel(
     return formatKitchenQuantity(n * multiplier);
   });
 }
+
+export function formatWeightLabel(
+  weight: number | undefined,
+  unit: WeightUnit = 'lb'
+): string {
+  if (weight === undefined || !Number.isFinite(weight) || weight <= 0) return '';
+  const rounded = Math.round(weight * 100) / 100;
+  const numStr = Number.isInteger(rounded) ? String(rounded) : String(rounded);
+  return `${numStr} ${unit}`;
+}
+
+/**
+ * Estimates adjusted cook time using a culinary thermal scaling curve:
+ * baseDuration * (actualWeight / baseWeight)^0.75
+ * Rounded to nearest 5 min when baseDuration >= 15m (else nearest 1m).
+ */
+export function estimateCookTimeForWeight(
+  baseDurationMin: number,
+  baseWeight: number,
+  actualWeight: number
+): number {
+  if (
+    !Number.isFinite(baseDurationMin) ||
+    baseDurationMin <= 0 ||
+    !Number.isFinite(baseWeight) ||
+    baseWeight <= 0 ||
+    !Number.isFinite(actualWeight) ||
+    actualWeight <= 0 ||
+    Math.abs(actualWeight - baseWeight) < 1e-4
+  ) {
+    return Math.max(1, Math.round(baseDurationMin));
+  }
+  const raw = baseDurationMin * Math.pow(actualWeight / baseWeight, 0.75);
+  if (baseDurationMin >= 15) {
+    return Math.max(5, Math.round(raw / 5) * 5);
+  }
+  return Math.max(1, Math.round(raw));
+}
+
+export function findPrimaryCookStep(steps: MealStep[]): MealStep | null {
+  const candidates = steps.filter(
+    (s) => s.stepKind !== 'preheat' && s.requiresTimer !== false
+  );
+  if (candidates.length === 0) {
+    const nonPreheat = steps.filter((s) => s.stepKind !== 'preheat');
+    if (nonPreheat.length === 0) return null;
+    return [...nonPreheat].sort((a, b) => b.durationMin - a.durationMin)[0];
+  }
+  const heated = candidates.filter(
+    (s) => s.temperature !== undefined || s.applianceId !== 'counter'
+  );
+  const pool = heated.length > 0 ? heated : candidates;
+  return [...pool].sort((a, b) => b.durationMin - a.durationMin)[0];
+}
+

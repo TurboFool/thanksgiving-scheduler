@@ -5,6 +5,21 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.19.0] — 2026-12-20
+
+### Added
+- **Size / Weight-Based Cook Time & Food Safety Adjustments (`types.ts`, `recipeScaler.ts`, `MealItemModal.tsx`, `DishBoard.tsx`, `planFormatter.ts`, `App.tsx`)**:
+  - Added optional `baseWeight`, `actualWeight`, `weightUnit` (`lb` | `oz` | `kg`), and `safeInternalTempF` on `MealItem`.
+  - Added offline deterministic thermal cook-time scaling (`estimateCookTimeForWeight` using `baseDuration * (actual / base)^0.75`, rounded to nearest 5 min) with a one-click **Estimate Cook Time** button targeting `findPrimaryCookStep`.
+  - Added compact weight (e.g., `18 lb`) and `Safe: 165°F` badges in the **Dish Board** column header and in both plain-text and HTML **Plan Sheet** exports (keeping the Vertical Timeline uncluttered).
+  - Saving a dish to the **Meal Library** preserves `baseWeight`, `weightUnit`, and `safeInternalTempF` as a reusable template while clearing event-specific `actualWeight`.
+- **Gemini Skill `v1.3.0` & USDA Food Safety Review (`src/gemini.ts`)**:
+  - Bumped `GEMINI_SKILL_VERSION` to `1.3.0`, added the new optional weight/safety JSON fields and Rule **8** (Size/Weight-Dependent Dishes & USDA Food Safety) to `buildGeminiSkillInstructions()`, and parsed them in `parseImportedMeals()`.
+  - Upgraded `reviewScaledRecipeWithGemini()` to evaluate both portion scaling and weight/size cook-time/resting-time/temp adjustments against USDA food-safety standards, returning `recommendedSafeInternalTempF` with one-click Apply.
+  - Injected weight and safe internal temperature context into `processMealItemWithGemini()`, `reEvaluateEventWithGemini()`, and `evaluateAndAdjustScheduleWithGemini()`.
+
+---
+
 ## [2.18.0] — 2026-12-19
 
 ### Added

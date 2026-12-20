@@ -1,6 +1,6 @@
 import type { Appliance, MealEvent, MealItem, ScheduledStep } from './types';
 import { formatApplianceWithMode, formatDuration, formatTimeMin } from './scheduler';
-import { scaleIngredients, scaleServingsLabel } from './recipeScaler';
+import { formatWeightLabel, scaleIngredients, scaleServingsLabel } from './recipeScaler';
 
 export type PlanViewMode = 'chronological' | 'per_dish' | 'combined';
 
@@ -87,10 +87,19 @@ function formatDishSection(
   const scaledServings = item.servings
     ? scaleServingsLabel(item.servings, mult)
     : undefined;
+  const weightVal = item.actualWeight ?? item.baseWeight;
+  const weightLabel = weightVal
+    ? formatWeightLabel(weightVal, item.weightUnit)
+    : undefined;
+  const safeTempLabel = item.safeInternalTempF
+    ? `Safe: ${item.safeInternalTempF}°F`
+    : undefined;
   const headerMeta = [
     item.course,
     scaledServings,
     mult !== 1 ? `${mult}X portions` : undefined,
+    weightLabel,
+    safeTempLabel,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -305,7 +314,20 @@ export function buildPrintableHtmlPlan(
           const scaledServings = item.servings
             ? scaleServingsLabel(item.servings, mult)
             : undefined;
-          const meta = [item.course, scaledServings, mult !== 1 ? `${mult}X` : undefined]
+          const weightVal = item.actualWeight ?? item.baseWeight;
+          const weightLabel = weightVal
+            ? formatWeightLabel(weightVal, item.weightUnit)
+            : undefined;
+          const safeTempLabel = item.safeInternalTempF
+            ? `Safe: ${item.safeInternalTempF}°F`
+            : undefined;
+          const meta = [
+            item.course,
+            scaledServings,
+            mult !== 1 ? `${mult}X` : undefined,
+            weightLabel,
+            safeTempLabel,
+          ]
             .filter(Boolean)
             .join(' · ');
           const dishSteps = stepsByDish.get(item.name) ?? [];

@@ -1464,6 +1464,7 @@ export function App() {
       ...item,
       id: libId,
       libraryItemId: libId,
+      actualWeight: undefined,
       steps: item.steps.map((s) => ({
         ...s,
         applianceId: toLibraryStepApplianceId(s.applianceId),

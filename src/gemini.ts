@@ -1,12 +1,38 @@
-import type { Appliance, DishCourse, FinishConstraint, MealItem, MealStep, ScheduledStep } from './types';
+import type {
+  Appliance,
+  DishCourse,
+  FinishConstraint,
+  MealItem,
+  MealStep,
+  ScheduledStep,
+  WeightUnit,
+} from './types';
 import { computeSchedule, formatTimeMin } from './scheduler';
-import { scaleIngredients } from './recipeScaler';
+import { formatWeightLabel, scaleIngredients } from './recipeScaler';
 import { stepsToMealItems } from './workspace';
 
 function formatEventNotesSection(eventNotes?: string): string {
   const trimmed = eventNotes?.trim();
   if (!trimmed) return '';
   return `\nEVENT NOTES & CONSTRAINTS:\n${trimmed}\n`;
+}
+
+function formatItemWeightSafetyInline(item: MealItem): string {
+  const parts: string[] = [];
+  const unit = item.weightUnit ?? 'lb';
+  if (item.baseWeight && item.actualWeight && Math.abs(item.actualWeight - item.baseWeight) > 1e-4) {
+    parts.push(
+      `weight: ${formatWeightLabel(item.actualWeight, unit)} (recipe base: ${formatWeightLabel(item.baseWeight, unit)})`
+    );
+  } else if (item.actualWeight) {
+    parts.push(`weight: ${formatWeightLabel(item.actualWeight, unit)}`);
+  } else if (item.baseWeight) {
+    parts.push(`baseWeight: ${formatWeightLabel(item.baseWeight, unit)}`);
+  }
+  if (item.safeInternalTempF) {
+    parts.push(`safeInternalTemp: ${item.safeInternalTempF}°F`);
+  }
+  return parts.join(', ');
 }
 
 export function buildGeminiChatPrompt(
@@ -76,7 +102,7 @@ Rules:
   }`;
 }
 
-export const GEMINI_SKILL_VERSION = '1.2.0';
+export const GEMINI_SKILL_VERSION = '1.3.0';
 
 export function buildGeminiSkillInstructions(appliances: Appliance[]): string {
   const appSummary = appliances
@@ -114,6 +140,10 @@ ${categories.map((c) => `- "category:${c}"`).join('\n') || '- (none)'}
     "name": "Hot Apple Cider",
     "course": "Beverage",
     "servings": "8 servings",
+    "baseWeight": 14,
+    "actualWeight": 18,
+    "weightUnit": "lb",
+    "safeInternalTempF": 165,
     "sourceUrl": "https://example.com/recipe (optional)",
     "ingredients": [
       "8 cups apple cider",
@@ -195,7 +225,12 @@ ${categories.map((c) => `- "category:${c}"`).join('\n') || '- (none)'}
 5. **Split Distinct Phases**: Never merge distinct timed phases (e.g., "sauté 7m, stir in thickener, boil 2m") into one step — split them into sequential steps linked via \`"dependencies"\`.
 6. **Valid Appliance IDs & Modes**: Use only the appliance IDs listed above, \`"category:<Name>"\`, or \`""\` (unassigned). Omit/null \`temperature\` when \`hasTemperature\` is \`false\`. When a step uses a specific operating mode (e.g., \`"Convection"\`, \`"Broil"\`, \`"Air Fryer"\`), set \`"applianceMode"\` (matching \`supportedModes\` when possible) and \`"modePreference": "required" | "preferred"\`. Note that ThymeLine enforces mode exclusivity (no simultaneous mixed modes on one unit) and automatically inserts preheat/cooldown buffers between sequential uses when temperature changes beyond \`tempTolerance\`.
 7. **Standalone Appliance Preheats**: For oven/air-fryer dishes, you may optionally include a separate \`"Prep / Other"\` item (or let the user's **Auto-Generate Preheats** button create them) with \`"stepKind": "preheat"\` and \`"mustFinishByDinner": false\`, and link the cooking step's \`"dependencies"\` to that preheat step ID.
-8. When the user says they are ready to import, return **ONLY the JSON code block** with no extra commentary inside the JSON.`;
+8. **Size/Weight-Dependent Dishes & USDA Food Safety**: For poultry, roasts, hams, briskets, or other weight-dependent dishes:
+   - If the user has not specified the actual size/weight, ask for it before finalizing the JSON.
+   - Adjust cook time and resting time based on both the recipe and **USDA food-safety standards** (accounting for bone-in, stuffed vs. unstuffed, and convection vs. conventional).
+   - Set optional \`"baseWeight"\` (standard recipe weight), \`"actualWeight"\` (user's event weight if different), \`"weightUnit"\` (\`"lb"\` | \`"oz"\` | \`"kg"\`), and \`"safeInternalTempF"\` (e.g., \`165\` for poultry/stuffing, \`145\` for whole beef/pork/lamb roasts, \`140\` for precooked ham).
+   - Mention the safe minimum internal temperature check in the primary cooking step's \`"notes"\`.
+9. When the user says they are ready to import, return **ONLY the JSON code block** with no extra commentary inside the JSON.`;
 }
 
 export function parseImportedSteps(rawInput: string, appliances: Appliance[]): MealStep[] {
@@ -426,12 +461,29 @@ export function parseImportedMeals(
       ? m.ingredients.map((x) => String(x).trim()).filter(Boolean)
       : undefined;
 
+    const rawBaseW = Number(m.baseWeight);
+    const rawActualW = Number(m.actualWeight);
+    const rawSafeTemp = Number(m.safeInternalTempF);
+    const rawUnit = typeof m.weightUnit === 'string' ? m.weightUnit.trim().toLowerCase() : '';
+    const weightUnit: WeightUnit | undefined =
+      rawUnit === 'lb' || rawUnit === 'oz' || rawUnit === 'kg'
+        ? rawUnit
+        : (Number.isFinite(rawBaseW) && rawBaseW > 0) ||
+          (Number.isFinite(rawActualW) && rawActualW > 0)
+        ? 'lb'
+        : undefined;
+
     result.push({
       id: `item-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       name: dishName,
       course,
       servings: m.servings ? String(m.servings).trim() : undefined,
       portionMultiplier: 1,
+      baseWeight: Number.isFinite(rawBaseW) && rawBaseW > 0 ? rawBaseW : undefined,
+      actualWeight: Number.isFinite(rawActualW) && rawActualW > 0 ? rawActualW : undefined,
+      weightUnit,
+      safeInternalTempF:
+        Number.isFinite(rawSafeTemp) && rawSafeTemp > 0 ? Math.round(rawSafeTemp) : undefined,
       dietaryTags: Array.isArray(m.dietaryTags)
         ? m.dietaryTags.map((x) => String(x).trim()).filter(Boolean)
         : undefined,
@@ -729,6 +781,10 @@ ${aiGuidance}
 Dish Name: ${item.name}
 Course: ${item.course}
 ${item.servings ? `Servings: ${item.servings}\n` : ''}${
+    formatItemWeightSafetyInline(item)
+      ? `Size/Weight & Safety: ${formatItemWeightSafetyInline(item)} (adjust cook/rest time per recipe & USDA food-safety standards when actualWeight differs from baseWeight)\n`
+      : ''
+  }${
     item.sourceUrl ? `Source URL: ${item.sourceUrl}\n` : ''
   }${formatEventNotesSection(options?.eventNotes)}
 Primary Raw Notes & Recipe Instructions:
@@ -843,7 +899,10 @@ export async function reEvaluateEventWithGemini(
             }${s.temperature ? ` @ ${s.temperature}°F` : ''}`
         )
         .join('\n');
-      return `- ${it.name} (${it.course}, finish: ${it.finishConstraint.mode})${changes}\n${stepsStr}`;
+      const weightSafety = formatItemWeightSafetyInline(it);
+      return `- ${it.name} (${it.course}, finish: ${it.finishConstraint.mode}${
+        weightSafety ? `, ${weightSafety}` : ''
+      })${changes}\n${stepsStr}`;
     })
     .join('\n');
 
@@ -939,6 +998,7 @@ export interface SuggestedStepUpdate {
 export interface ScaledRecipeReviewResult {
   reviewSummary: string;
   issues: string[];
+  recommendedSafeInternalTempF?: number;
   suggestedStepUpdates: SuggestedStepUpdate[];
 }
 
@@ -950,6 +1010,15 @@ export async function reviewScaledRecipeWithGemini(
   const multiplier = item.portionMultiplier ?? 1;
   const baseIngredients = item.ingredients ?? [];
   const scaledIngredients = scaleIngredients(baseIngredients, multiplier);
+  const unit = item.weightUnit ?? 'lb';
+  const weightLine =
+    item.baseWeight || item.actualWeight
+      ? `Recipe Base Weight/Size: ${item.baseWeight ? formatWeightLabel(item.baseWeight, unit) : '(unspecified)'}
+Actual Event Weight/Size: ${item.actualWeight ? formatWeightLabel(item.actualWeight, unit) : '(same as base)'}`
+      : 'Weight/Size: (not specified)';
+  const safeTempLine = item.safeInternalTempF
+    ? `Current Safe Minimum Internal Temp Target: ${item.safeInternalTempF}°F`
+    : 'Current Safe Minimum Internal Temp Target: (not set)';
 
   const appSummary = appliances
     .map((a) => `- id: "${a.id}", name: "${a.name}", capacity: ${a.capacity} ${a.slotLabel}(s)`)
@@ -964,10 +1033,12 @@ export async function reviewScaledRecipeWithGemini(
     )
     .join('\n');
 
-  const prompt = `You are a culinary expert reviewing a scaled recipe for potential issues.
+  const prompt = `You are a culinary & food-safety expert reviewing a scaled or size/weight-adjusted recipe.
 
 Dish: ${item.name} (${item.course})
 Portion Multiplier: ${multiplier}X (from 1X base${item.servings ? `, base servings: ${item.servings}` : ''})
+${weightLine}
+${safeTempLine}
 
 Base 1X Ingredients:
 ${baseIngredients.length > 0 ? baseIngredients.join('\n') : '(none listed)'}
@@ -984,15 +1055,18 @@ ${stepsSummary || '(none)'}
 Available Appliances:
 ${appSummary}
 
-Check for any culinary, equipment, or timing issues caused by scaling to ${multiplier}X (e.g., baking pan size/overflow needing 2 pans and extra oven racks, cook/bake time adjustments, seasoning/leavening/alcohol/thickener ratios that shouldn't scale linearly, or resting time changes).
+Check for culinary, equipment, timing, AND USDA food-safety issues caused by:
+1. Scaling portions to ${multiplier}X (baking pan size/overflow needing extra racks, seasoning/leavening/alcohol/thickener ratios that don't scale linearly).
+2. Size/weight differences between the recipe's base weight and actual weight (especially whole poultry, roasts, hams, briskets, stuffed vs. unstuffed, bone-in vs. boneless): adjust cook time, resting time, oven temperature, and safe minimum internal temperature according to USDA food-safety standards (e.g., 165°F for poultry/stuffing, 145°F + 3m rest for whole beef/pork/lamb roasts, 140°F for precooked ham).
 
 Return ONLY a valid JSON object:
 {
-  "reviewSummary": "1-2 sentence overall assessment",
+  "reviewSummary": "1-2 sentence overall assessment citing key timing & safety findings",
   "issues": [
-    "Specific issue or tip #1",
+    "Specific issue, USDA safety check, or tip #1",
     "Specific issue or tip #2"
   ],
+  "recommendedSafeInternalTempF": 165,
   "suggestedStepUpdates": [
     {
       "stepId": "existing-step-id-if-updating",
@@ -1000,11 +1074,11 @@ Return ONLY a valid JSON object:
       "durationMin": 45,
       "slotsRequired": 2,
       "temperature": 350,
-      "reason": "Why this step needs adjustment at ${multiplier}X"
+      "reason": "Why this step needs adjustment based on size/weight/scaling/safety"
     }
   ]
 }
-If no step timing/slot changes are needed, return "suggestedStepUpdates": [].`;
+Omit "recommendedSafeInternalTempF" if no safe internal temp applies to this dish. If no step timing/slot changes are needed, return "suggestedStepUpdates": [].`;
 
   const rawText = await callGeminiWithFallback(apiKey, {
     contents: [{ parts: [{ text: prompt }] }],
@@ -1015,9 +1089,12 @@ If no step timing/slot changes are needed, return "suggestedStepUpdates": [].`;
   });
 
   const parsed = extractJsonObject<ScaledRecipeReviewResult>(rawText);
+  const recTemp = Number(parsed.recommendedSafeInternalTempF);
   return {
     reviewSummary: String(parsed.reviewSummary ?? '').trim(),
     issues: Array.isArray(parsed.issues) ? parsed.issues.map(String) : [],
+    recommendedSafeInternalTempF:
+      Number.isFinite(recTemp) && recTemp > 0 ? Math.round(recTemp) : undefined,
     suggestedStepUpdates: Array.isArray(parsed.suggestedStepUpdates)
       ? parsed.suggestedStepUpdates
       : [],
@@ -1229,7 +1306,10 @@ export async function evaluateAndAdjustScheduleWithGemini(
   const itemSummary = items
     .map((it) => {
       const noteHint = (it.rawNotes || it.convertedNotes || '').trim().slice(0, 160);
+      const weightSafety = formatItemWeightSafetyInline(it);
       return `- ${it.name} (${it.course}, finish: ${it.finishConstraint.mode}${
+        weightSafety ? `, ${weightSafety}` : ''
+      }${
         it.manualChangeLog.length > 0 ? `, ${it.manualChangeLog.length} manual edit(s)` : ''
       })${noteHint ? ` — notes: "${noteHint}"` : ''}`;
     })

@@ -127,6 +127,8 @@ export interface ManualChangeEntry {
   summary: string;
 }
 
+export type WeightUnit = 'lb' | 'oz' | 'kg';
+
 export interface MealItem {
   id: string;
   name: string;
@@ -135,6 +137,14 @@ export interface MealItem {
   color?: string;
   servings?: string;
   portionMultiplier?: number;
+  /** Standard recipe weight/size saved with the dish template (e.g., 14 for a 14 lb turkey) */
+  baseWeight?: number;
+  /** Actual weight/size for this specific event (overrides baseWeight for cook-time estimation) */
+  actualWeight?: number;
+  /** Unit for baseWeight and actualWeight (default 'lb') */
+  weightUnit?: WeightUnit;
+  /** USDA / recipe safe minimum internal temperature in °F (e.g., 165 for poultry) */
+  safeInternalTempF?: number;
   dietaryTags?: string[];
   rawNotes: string;
   sourceUrl?: string;

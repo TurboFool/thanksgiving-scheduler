@@ -13,6 +13,7 @@ import {
   Scale,
   Check,
   BookOpen,
+  Thermometer,
   Upload,
 } from 'lucide-react';
 import type {
@@ -22,6 +23,7 @@ import type {
   ManualChangeEntry,
   MealItem,
   MealStep,
+  WeightUnit,
 } from '../types';
 import {
   autoFillDishWithGemini,
@@ -32,7 +34,13 @@ import {
   type ScaledRecipeReviewResult,
 } from '../gemini';
 import { formatDuration } from '../scheduler';
-import { scaleIngredients, scaleServingsLabel } from '../recipeScaler';
+import {
+  estimateCookTimeForWeight,
+  findPrimaryCookStep,
+  formatWeightLabel,
+  scaleIngredients,
+  scaleServingsLabel,
+} from '../recipeScaler';
 import { cloneItemForEvent } from '../workspace';
 import { sendBrowserNotification } from '../notifications';
 import { DISH_COLOR_PALETTE, getDishColor } from '../dishColors';
@@ -93,6 +101,17 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
   const [color, setColor] = useState<string>(item?.color ?? '');
   const [servings, setServings] = useState(item?.servings ?? '');
   const [portionMultiplier, setPortionMultiplier] = useState<number>(item?.portionMultiplier ?? 1);
+  const [baseWeightText, setBaseWeightText] = useState<string>(
+    item?.baseWeight ? String(item.baseWeight) : ''
+  );
+  const [actualWeightText, setActualWeightText] = useState<string>(
+    item?.actualWeight ? String(item.actualWeight) : ''
+  );
+  const [weightUnit, setWeightUnit] = useState<WeightUnit>(item?.weightUnit ?? 'lb');
+  const [safeInternalTempText, setSafeInternalTempText] = useState<string>(
+    item?.safeInternalTempF ? String(item.safeInternalTempF) : ''
+  );
+  const [appliedWeightEstKey, setAppliedWeightEstKey] = useState<string | null>(null);
   const [dietaryText, setDietaryText] = useState((item?.dietaryTags ?? []).join(', '));
   const [sourceUrl, setSourceUrl] = useState(item?.sourceUrl ?? '');
   const [ingredientsText, setIngredientsText] = useState((item?.ingredients ?? []).join('\n'));
@@ -196,6 +215,10 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
     setCourse(cloned.course);
     setServings(cloned.servings ?? '');
     setPortionMultiplier(cloned.portionMultiplier ?? 1);
+    setBaseWeightText(cloned.baseWeight ? String(cloned.baseWeight) : '');
+    setActualWeightText('');
+    setWeightUnit(cloned.weightUnit ?? 'lb');
+    setSafeInternalTempText(cloned.safeInternalTempF ? String(cloned.safeInternalTempF) : '');
     setDietaryText((cloned.dietaryTags ?? []).join(', '));
     setSourceUrl(cloned.sourceUrl ?? '');
     setIngredientsText((cloned.ingredients ?? []).join('\n'));
@@ -226,6 +249,10 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
       setCourse(dish.course);
       setServings(dish.servings ?? '');
       setPortionMultiplier(dish.portionMultiplier ?? 1);
+      setBaseWeightText(dish.baseWeight ? String(dish.baseWeight) : '');
+      setActualWeightText(dish.actualWeight ? String(dish.actualWeight) : '');
+      setWeightUnit(dish.weightUnit ?? 'lb');
+      setSafeInternalTempText(dish.safeInternalTempF ? String(dish.safeInternalTempF) : '');
       setDietaryText((dish.dietaryTags ?? []).join(', '));
       setSourceUrl(dish.sourceUrl ?? '');
       setIngredientsText((dish.ingredients ?? []).join('\n'));
@@ -271,6 +298,36 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
     [servings, portionMultiplier]
   );
 
+  const parsedBaseWeight = useMemo(() => {
+    const n = Number(baseWeightText);
+    return baseWeightText.trim() !== '' && Number.isFinite(n) && n > 0 ? n : undefined;
+  }, [baseWeightText]);
+
+  const parsedActualWeight = useMemo(() => {
+    const n = Number(actualWeightText);
+    return actualWeightText.trim() !== '' && Number.isFinite(n) && n > 0 ? n : undefined;
+  }, [actualWeightText]);
+
+  const parsedSafeTemp = useMemo(() => {
+    const n = Number(safeInternalTempText);
+    return safeInternalTempText.trim() !== '' && Number.isFinite(n) && n > 0
+      ? Math.round(n)
+      : undefined;
+  }, [safeInternalTempText]);
+
+  const hasCustomWeight = !isLibraryMode && parsedActualWeight !== undefined;
+  const primaryCookStep = useMemo(() => findPrimaryCookStep(steps), [steps]);
+  const estimatedCookMin = useMemo(() => {
+    if (!primaryCookStep || parsedBaseWeight === undefined || parsedActualWeight === undefined) {
+      return null;
+    }
+    return estimateCookTimeForWeight(
+      primaryCookStep.durationMin,
+      parsedBaseWeight,
+      parsedActualWeight
+    );
+  }, [primaryCookStep, parsedBaseWeight, parsedActualWeight]);
+
   const appendManualLog = (field: string, summary: string) => {
     if (!aiProcessedAt) return;
     setManualChangeLog((prev) => [
@@ -297,6 +354,13 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
       color: color || undefined,
       servings: servings.trim() || undefined,
       portionMultiplier,
+      baseWeight: parsedBaseWeight,
+      actualWeight: isLibraryMode ? undefined : parsedActualWeight,
+      weightUnit:
+        parsedBaseWeight !== undefined || (!isLibraryMode && parsedActualWeight !== undefined)
+          ? weightUnit
+          : undefined,
+      safeInternalTempF: parsedSafeTemp,
       dietaryTags: tags.length > 0 ? tags : undefined,
       rawNotes: rawNotes.trim(),
       sourceUrl: sourceUrl.trim() || undefined,
@@ -470,25 +534,61 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
     }
   };
 
-  const handleApplySuggestedStepUpdates = () => {
-    if (!scaleReview || scaleReview.suggestedStepUpdates.length === 0) return;
+  const handleEstimateCookTime = () => {
+    if (
+      !primaryCookStep ||
+      parsedBaseWeight === undefined ||
+      parsedActualWeight === undefined ||
+      estimatedCookMin === null
+    ) {
+      return;
+    }
+    const prevDur = primaryCookStep.durationMin;
     setSteps((prev) =>
-      prev.map((s) => {
-        const match = scaleReview.suggestedStepUpdates.find(
-          (u) => (u.stepId && u.stepId === s.id) || u.title.toLowerCase() === s.title.toLowerCase()
-        );
-        if (!match) return s;
-        const nextDur = match.durationMin ?? s.durationMin;
-        return {
-          ...s,
-          durationMin: nextDur,
-          remainingSec: s.status === 'pending' ? nextDur * 60 : s.remainingSec,
-          slotsRequired: match.slotsRequired ?? s.slotsRequired,
-          temperature: match.temperature ?? s.temperature,
-        };
-      })
+      prev.map((s) =>
+        s.id === primaryCookStep.id
+          ? {
+              ...s,
+              durationMin: estimatedCookMin,
+              remainingSec: s.status === 'pending' ? estimatedCookMin * 60 : s.remainingSec,
+            }
+          : s
+      )
     );
-    appendManualLog('scaling', `Applied AI scaling adjustments for ${portionMultiplier}X`);
+    setAppliedWeightEstKey(`${parsedBaseWeight}:${parsedActualWeight}:${weightUnit}`);
+    appendManualLog(
+      'weight',
+      `Adjusted "${primaryCookStep.title}" from ${prevDur}m → ${estimatedCookMin}m for ${formatWeightLabel(parsedActualWeight, weightUnit)} (base ${formatWeightLabel(parsedBaseWeight, weightUnit)})`
+    );
+  };
+
+  const handleApplySuggestedStepUpdates = () => {
+    if (!scaleReview) return;
+    if (scaleReview.suggestedStepUpdates.length > 0) {
+      setSteps((prev) =>
+        prev.map((s) => {
+          const match = scaleReview.suggestedStepUpdates.find(
+            (u) => (u.stepId && u.stepId === s.id) || u.title.toLowerCase() === s.title.toLowerCase()
+          );
+          if (!match) return s;
+          const nextDur = match.durationMin ?? s.durationMin;
+          return {
+            ...s,
+            durationMin: nextDur,
+            remainingSec: s.status === 'pending' ? nextDur * 60 : s.remainingSec,
+            slotsRequired: match.slotsRequired ?? s.slotsRequired,
+            temperature: match.temperature ?? s.temperature,
+          };
+        })
+      );
+    }
+    if (scaleReview.recommendedSafeInternalTempF !== undefined) {
+      setSafeInternalTempText(String(scaleReview.recommendedSafeInternalTempF));
+    }
+    appendManualLog(
+      'scaling',
+      `Applied AI ${hasCustomWeight ? 'scaling, weight & safety' : 'scaling'} adjustments for ${portionMultiplier}X`
+    );
     setAppliedScaleUpdates(true);
   };
 
@@ -876,11 +976,177 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
                     style={{ marginLeft: 'auto', padding: '4px 10px', fontSize: '0.76rem' }}
                     onClick={handleReviewScaledRecipe}
                     disabled={scaleLoading}
-                    title="Ask Gemini to check pan sizes, cook times, and ratios for this portion scale"
+                    title="Ask Gemini to check pan sizes, weight-based cook times, resting time, and USDA food-safety standards"
                   >
                     <Sparkles size={12} color="var(--accent-sage)" />
-                    {scaleLoading ? `Reviewing... (${aiElapsedSec}s)` : `Review ${portionMultiplier}X with Gemini`}
+                    {scaleLoading
+                      ? `Reviewing... (${aiElapsedSec}s)`
+                      : hasCustomWeight && Math.abs(portionMultiplier - 1) > 0.01
+                      ? `Review ${portionMultiplier}X & Weight with Gemini`
+                      : hasCustomWeight
+                      ? 'Review Weight & Safety with Gemini'
+                      : `Review ${portionMultiplier}X with Gemini`}
                   </button>
+                </div>
+
+                {/* Size / Weight & Food Safety Adjustment */}
+                <div
+                  style={{
+                    marginTop: 10,
+                    padding: 10,
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-light)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div className="section-label" style={{ marginBottom: 0 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Thermometer size={12} color="var(--accent-brass)" />
+                      Size / Weight &amp; Food Safety (optional)
+                    </span>
+                    {parsedSafeTemp !== undefined && (
+                      <span style={{ fontSize: '0.72rem', color: 'var(--accent-brass)', fontWeight: 600 }}>
+                        Safe internal temp: {parsedSafeTemp}°F
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: isLibraryMode
+                        ? 'minmax(0, 1fr) 82px minmax(0, 1fr)'
+                        : 'minmax(0, 1fr) minmax(0, 1fr) 78px minmax(0, 1fr)',
+                      gap: 8,
+                      alignItems: 'end',
+                    }}
+                  >
+                    <div className="form-field">
+                      <label htmlFor="dish-base-weight">Recipe Base Weight</label>
+                      <input
+                        id="dish-base-weight"
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={baseWeightText}
+                        onChange={(e) => setBaseWeightText(e.target.value)}
+                        placeholder="e.g., 14"
+                      />
+                    </div>
+
+                    {!isLibraryMode && (
+                      <div className="form-field">
+                        <label htmlFor="dish-actual-weight">Actual Weight (Event)</label>
+                        <input
+                          id="dish-actual-weight"
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={actualWeightText}
+                          onChange={(e) => setActualWeightText(e.target.value)}
+                          placeholder="e.g., 18.5"
+                        />
+                      </div>
+                    )}
+
+                    <div className="form-field">
+                      <label htmlFor="dish-weight-unit">Unit</label>
+                      <select
+                        id="dish-weight-unit"
+                        value={weightUnit}
+                        onChange={(e) => setWeightUnit(e.target.value as WeightUnit)}
+                      >
+                        <option value="lb">lb</option>
+                        <option value="oz">oz</option>
+                        <option value="kg">kg</option>
+                      </select>
+                    </div>
+
+                    <div className="form-field">
+                      <label htmlFor="dish-safe-temp">Safe Internal °F</label>
+                      <input
+                        id="dish-safe-temp"
+                        type="number"
+                        min={100}
+                        max={220}
+                        step={1}
+                        value={safeInternalTempText}
+                        onChange={(e) => setSafeInternalTempText(e.target.value)}
+                        placeholder="e.g., 165"
+                      />
+                    </div>
+                  </div>
+
+                  {!isLibraryMode &&
+                    primaryCookStep &&
+                    parsedBaseWeight !== undefined &&
+                    parsedActualWeight !== undefined &&
+                    Math.abs(parsedActualWeight - parsedBaseWeight) > 1e-4 &&
+                    estimatedCookMin !== null && (() => {
+                      const estKey = `${parsedBaseWeight}:${parsedActualWeight}:${weightUnit}`;
+                      const isApplied = appliedWeightEstKey === estKey;
+                      return (
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                            padding: '6px 9px',
+                            borderRadius: 'var(--radius-sm)',
+                            background: 'var(--accent-sage-soft)',
+                            border: '1px solid rgba(47, 107, 79, 0.3)',
+                            fontSize: '0.76rem',
+                          }}
+                        >
+                          <span>
+                            {isApplied ? (
+                              <>
+                                Applied cook-time estimate for{' '}
+                                <strong className="mono">
+                                  {formatWeightLabel(parsedBaseWeight, weightUnit)} →{' '}
+                                  {formatWeightLabel(parsedActualWeight, weightUnit)}
+                                </strong>
+                                {' '}({primaryCookStep.title}:{' '}
+                                <strong className="mono">{primaryCookStep.durationMin}m</strong>)
+                              </>
+                            ) : (
+                              <>
+                                Weight ratio{' '}
+                                <strong className="mono">
+                                  {formatWeightLabel(parsedBaseWeight, weightUnit)} →{' '}
+                                  {formatWeightLabel(parsedActualWeight, weightUnit)}
+                                </strong>
+                                {' · '}
+                                Est. <strong>{primaryCookStep.title}</strong>:{' '}
+                                <strong className="mono">
+                                  {primaryCookStep.durationMin}m → {estimatedCookMin}m
+                                </strong>
+                              </>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            style={{ padding: '4px 10px', fontSize: '0.74rem' }}
+                            onClick={handleEstimateCookTime}
+                            disabled={isApplied}
+                          >
+                            {isApplied ? (
+                              <>
+                                <Check size={12} /> Applied
+                              </>
+                            ) : (
+                              'Estimate Cook Time'
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })()}
                 </div>
 
                 {(scaleReview || scalingReviewText) && (
@@ -898,7 +1164,8 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
                     }}
                   >
                     <div style={{ fontWeight: 600 }}>
-                      Gemini Scaling Review ({portionMultiplier}X):
+                      Gemini {hasCustomWeight ? 'Scaling, Weight & Safety' : 'Scaling'} Review (
+                      {portionMultiplier}X):
                     </div>
                     <div style={{ whiteSpace: 'pre-line', color: 'var(--ink-secondary)' }}>
                       {scaleReview
@@ -907,33 +1174,45 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
                             .join('\n')
                         : scalingReviewText}
                     </div>
-                    {scaleReview && scaleReview.suggestedStepUpdates.length > 0 && (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
-                        <div style={{ fontWeight: 600 }}>Suggested Step Adjustments:</div>
-                        {scaleReview.suggestedStepUpdates.map((u, idx) => (
-                          <div key={idx} style={{ fontSize: '0.75rem' }}>
-                            • <strong>{u.title}</strong>:{' '}
-                            {u.durationMin !== undefined ? `${u.durationMin}m ` : ''}
-                            {u.slotsRequired !== undefined ? `(${u.slotsRequired} slots) ` : ''}—{' '}
-                            {u.reason}
-                          </div>
-                        ))}
-                        <div>
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            style={{ padding: '4px 10px', fontSize: '0.74rem', marginTop: 4 }}
-                            onClick={handleApplySuggestedStepUpdates}
-                            disabled={appliedScaleUpdates}
-                          >
-                            <Check size={12} />
-                            {appliedScaleUpdates
-                              ? 'Applied to Steps!'
-                              : 'Apply Suggested Step Updates'}
-                          </button>
-                        </div>
+                    {scaleReview?.recommendedSafeInternalTempF && (
+                      <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--accent-brass)' }}>
+                        Recommended USDA Safe Internal Temp: {scaleReview.recommendedSafeInternalTempF}°F
                       </div>
                     )}
+                    {scaleReview &&
+                      (scaleReview.suggestedStepUpdates.length > 0 ||
+                        scaleReview.recommendedSafeInternalTempF !== undefined) && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
+                          {scaleReview.suggestedStepUpdates.length > 0 && (
+                            <>
+                              <div style={{ fontWeight: 600 }}>Suggested Step Adjustments:</div>
+                              {scaleReview.suggestedStepUpdates.map((u, idx) => (
+                                <div key={idx} style={{ fontSize: '0.75rem' }}>
+                                  • <strong>{u.title}</strong>:{' '}
+                                  {u.durationMin !== undefined ? `${u.durationMin}m ` : ''}
+                                  {u.slotsRequired !== undefined ? `(${u.slotsRequired} slots) ` : ''}
+                                  {u.temperature !== undefined ? `@ ${u.temperature}°F ` : ''}—{' '}
+                                  {u.reason}
+                                </div>
+                              ))}
+                            </>
+                          )}
+                          <div>
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ padding: '4px 10px', fontSize: '0.74rem', marginTop: 4 }}
+                              onClick={handleApplySuggestedStepUpdates}
+                              disabled={appliedScaleUpdates}
+                            >
+                              <Check size={12} />
+                              {appliedScaleUpdates
+                                ? 'Applied!'
+                                : 'Apply Suggested Updates'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                   </div>
                 )}
               </div>

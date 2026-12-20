@@ -8,10 +8,12 @@ import {
   Pause,
   Play,
   Plus,
+  Thermometer,
   Utensils,
 } from 'lucide-react';
 import type { Appliance, MealItem, ScheduledStep } from '../types';
 import { formatCountdownSec, formatDuration, formatTimeMin } from '../scheduler';
+import { formatWeightLabel } from '../recipeScaler';
 import { getDishColorByName } from '../dishColors';
 
 interface DishBoardProps {
@@ -140,6 +142,33 @@ export const DishBoard: React.FC<DishBoardProps> = ({
                       {item.course}
                     </span>
                     <span>{formatFinishLabel(item)}</span>
+                    {(item.actualWeight || item.baseWeight) && (
+                      <span
+                        className="pill mono"
+                        style={{
+                          background: 'var(--bg-subtle)',
+                          color: 'var(--ink-primary)',
+                          fontWeight: 600,
+                        }}
+                        title={
+                          item.actualWeight &&
+                          item.baseWeight &&
+                          Math.abs(item.actualWeight - item.baseWeight) > 1e-4
+                            ? `Actual ${formatWeightLabel(item.actualWeight, item.weightUnit)} (recipe base: ${formatWeightLabel(item.baseWeight, item.weightUnit)})`
+                            : `Weight: ${formatWeightLabel(item.actualWeight ?? item.baseWeight, item.weightUnit)}`
+                        }
+                      >
+                        {formatWeightLabel(item.actualWeight ?? item.baseWeight, item.weightUnit)}
+                      </span>
+                    )}
+                    {item.safeInternalTempF !== undefined && (
+                      <span
+                        className="pill temp"
+                        title={`Safe minimum internal temperature: ${item.safeInternalTempF}°F`}
+                      >
+                        <Thermometer size={9} /> Safe: {item.safeInternalTempF}°F
+                      </span>
+                    )}
                   </div>
                 </div>
                 {maxSlipMin > 0 && (
