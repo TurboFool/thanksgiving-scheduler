@@ -79,6 +79,10 @@ export interface MealStep {
   earlyPrepMaxBefore?: number;
   /** Preservation / holding instructions when completed early */
   preservationNotes?: string;
+  /** True when moved off the Meal-Day timeline into the dedicated Prep-Ahead workspace */
+  movedToPrepAhead?: boolean;
+  /** Recommended days before meal day (0 = flexible/same-day, 1 = 1 day before, 2+ = 2+ days before) */
+  prepAheadDaysBefore?: number;
   /** Optional notes / instructions */
   notes?: string;
 

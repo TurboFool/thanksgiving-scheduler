@@ -46,6 +46,7 @@ thanksgiving-scheduler/
     ├── App.tsx                 # Top-level state, 1s timer/alarm loop, undo stack, split view
     ├── types.ts                # Core TypeScript interfaces (Appliance, MealItem, MealEvent, etc.)
     ├── scheduler.ts            # Deterministic backward/forward scheduler, preheat estimation & pull-up
+    ├── prepAhead.ts            # Pure Prep-Ahead candidate heuristics & lead-time formatters
     ├── dishColors.ts           # Dish accent color palette and deterministic color lookup
     ├── defaultData.ts          # Default kitchen appliances (with preheat baselines) & sample menu
     ├── workspace.ts            # Multi-event workspace persistence & migration helpers
@@ -57,6 +58,7 @@ thanksgiving-scheduler/
     ├── gemini.ts               # Gemini prompt builder, skill instructions, JSON importer & API client
     └── components/
         ├── DishBoard.tsx       # Default right-pane scrollable dish columns with synced timers/check-offs
+        ├── PrepAheadView.tsx   # Pre-meal-day Prep-Ahead workspace grouped by lead time with live timers
         ├── GanttTimeline.tsx   # Optional appliance-lane Gantt chart, SVG dependency arrows, NOW playhead
         ├── EventManagerModal.tsx # Browse, create, edit details/notes, duplicate & delete events
         ├── StepModal.tsx       # Add/edit/duplicate/delete cooking step modal

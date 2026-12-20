@@ -5,6 +5,25 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.20.0] — 2026-12-20
+
+### Added
+- **Pre-Meal-Day Prep-Ahead Workspace (`src/prepAhead.ts`, `src/components/PrepAheadView.tsx`, `src/App.tsx`, `src/index.css`)**:
+  - Added a 3rd tab in the right-pane segmented switcher: **`Dish Board` | `Prep-Ahead` | `Gantt`** (with a compact badge highlighting pending Prep-Ahead count in amber).
+  - Moved steps (`movedToPrepAhead: true`) leave the Meal-Day Vertical Timeline and Gantt appliance lanes to free Meal-Day capacity, while staying synced with the pinned **Active Timers** drawer (complete with `Prep-Ahead` pill, live countdowns, overtime alarms, voice alerts, and browser notifications).
+  - Grouped Prep-Ahead cards by target lead time (**`2+ Days Before`**, **`1 Day Before`**, **`Earlier / Flexible`**) with a Lead Time `<select>`, prominent refrigeration/storage notes (`preservationNotes`), full inline timer controls, and a **Move to Meal Day** restore button.
+- **Prep-Ahead Candidate Detection & One-Click Move (`src/prepAhead.ts`, `src/defaultData.ts`, `src/components/StepModal.tsx`)**:
+  - Flagged candidate steps show a `Can Prep Ahead` pill and one-click `Prep Ahead` button on pending cards in both the Vertical Timeline and **Dish Board**, plus lead-time and **"Move to Prep-Ahead tab"** controls in `StepModal`.
+  - Added an on-demand **Suggest Prep-Ahead** scan in `PrepAheadView` using Gemini API when configured with graceful fallback to deterministic offline culinary heuristics (`detectLocalPrepAheadCandidates`).
+  - Updated sample menu defaults (`DEFAULT_STEPS`) with `canPrepEarly`, `prepAheadDaysBefore`, and `preservationNotes` for **Simmer Cranberry Sauce** (`2` days), **Season & Truss Turkey** (`1` day), and **Peel & Cube Potatoes** (`1` day).
+- **Unfinished Prep-Ahead Recovery & Dish Board Sync (`src/App.tsx`, `src/components/DishBoard.tsx`)**:
+  - Added a collapsible amber **Unfinished Prep-Ahead (N)** banner above **Upcoming & Live** in the Vertical Timeline listing incomplete Prep-Ahead steps with one-click **`Mark Done`** (already completed early) and **`Meal Day`** (fold straight back into today's schedule).
+  - Dish Board columns show moved Prep-Ahead cards at the top with a `Prep-Ahead` badge, synced check-offs/live timers, and a `Meal Day` button, plus **`Prep-Ahead not done: <Step>`** amber recovery callouts on dependent Meal-Day cards.
+- **Gemini Skill `v1.4.0` (`src/gemini.ts`)**:
+  - Bumped `GEMINI_SKILL_VERSION` from `1.3.0` to `1.4.0`, added `prepAheadDaysBefore` and Rule **9** (**Pre-Meal-Day Prep-Ahead Candidates**) to `buildGeminiSkillInstructions()`, parsed `prepAheadDaysBefore` and `movedToPrepAhead` in `parseImportedSteps()`, and added `suggestPrepAheadWithGemini()`.
+
+---
+
 ## [2.19.0] — 2026-12-20
 
 ### Added

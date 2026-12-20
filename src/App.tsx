@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRightLeft,
   Bell,
   BookOpen,
   Calendar,
@@ -18,6 +19,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Refrigerator,
   RotateCcw,
   Settings,
   SlidersHorizontal,
@@ -56,6 +58,7 @@ import { soundManager } from './audio';
 import { sendBrowserNotification, setBrowserNotificationsEnabled } from './notifications';
 import {
   reEvaluateEventWithGemini,
+  suggestPrepAheadWithGemini,
   type NewPreheatStepProposal,
   type ScheduleAdjustmentProposal,
 } from './gemini';
@@ -67,8 +70,14 @@ import {
   stepsToMealItems,
   WORKSPACE_STORAGE_KEY,
 } from './workspace';
+import {
+  detectLocalPrepAheadCandidates,
+  formatDaysBeforeShort,
+  isPrepAheadCandidate,
+} from './prepAhead';
 import { getDishColor, getDishColorByName } from './dishColors';
 import { DishBoard } from './components/DishBoard';
+import { PrepAheadView } from './components/PrepAheadView';
 import { GanttTimeline } from './components/GanttTimeline';
 import { StepModal } from './components/StepModal';
 import { MealItemModal } from './components/MealItemModal';
@@ -125,14 +134,17 @@ export function App() {
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [selectedDish, setSelectedDish] = useState<string | null>(null);
   const [hoveredDish, setHoveredDish] = useState<string | null>(null);
-  const [rightView, setRightView] = useState<'dishes' | 'gantt'>(() => {
+  const [rightView, setRightView] = useState<'dishes' | 'prep' | 'gantt'>(() => {
     try {
       const saved = localStorage.getItem('thymeline_right_view_v1');
-      return saved === 'gantt' ? 'gantt' : 'dishes';
+      if (saved === 'gantt' || saved === 'prep') return saved;
+      return 'dishes';
     } catch {
       return 'dishes';
     }
   });
+  const [prepBannerExpanded, setPrepBannerExpanded] = useState<boolean>(true);
+  const [prepSuggestLoading, setPrepSuggestLoading] = useState<boolean>(false);
   const [timersExpanded, setTimersExpanded] = useState<boolean>(true);
   const [completedExpanded, setCompletedExpanded] = useState<boolean>(false);
   const [showMoreMenu, setShowMoreMenu] = useState<boolean>(false);
@@ -481,14 +493,24 @@ export function App() {
     }
   };
 
-  // Compute deterministic schedule
+  // Partition out steps moved to the dedicated Prep-Ahead workspace so they free Meal-Day capacity
+  const mealDaySteps = useMemo(() => steps.filter((s) => !s.movedToPrepAhead), [steps]);
+  const prepAheadSteps = useMemo(() => steps.filter((s) => Boolean(s.movedToPrepAhead)), [steps]);
+
+  // Compute deterministic schedule for Meal-Day steps
   const pullUpEarlyDependents = settings.pullUpEarlyDependents !== false;
   const schedule = useMemo(
     () =>
-      computeSchedule(steps, appliances, targetDinnerMin, isAutoSim ? undefined : rawNowMin, {
-        pullUpEarlyDependents,
-      }),
-    [steps, appliances, targetDinnerMin, isAutoSim, rawNowMin, pullUpEarlyDependents]
+      computeSchedule(
+        mealDaySteps,
+        appliances,
+        targetDinnerMin,
+        isAutoSim ? undefined : rawNowMin,
+        {
+          pullUpEarlyDependents,
+        }
+      ),
+    [mealDaySteps, appliances, targetDinnerMin, isAutoSim, rawNowMin, pullUpEarlyDependents]
   );
   const nowMin = isAutoSim ? schedule.suggestedStartMin : rawNowMin;
 
@@ -1600,14 +1622,145 @@ export function App() {
     return map;
   }, [activeEvent.mealItems]);
 
-  // Partition steps for Active Timers, Chronological Vertical Timeline, and Completed
-  const activeSteps = useMemo(
+  const incompletePrepAheadSteps = useMemo(
     () =>
-      schedule.steps
-        .filter((s) => s.status === 'running' || s.status === 'paused')
-        .sort((a, b) => a.remainingSec - b.remainingSec),
-    [schedule.steps]
+      prepAheadSteps
+        .filter((s) => s.status !== 'done')
+        .sort(
+          (a, b) =>
+            (b.prepAheadDaysBefore ?? 1) - (a.prepAheadDaysBefore ?? 1) ||
+            a.dish.localeCompare(b.dish) ||
+            a.title.localeCompare(b.title)
+        ),
+    [prepAheadSteps]
   );
+
+  const prepAheadCandidates = useMemo(
+    () =>
+      mealDaySteps
+        .filter((s) => isPrepAheadCandidate(s))
+        .sort(
+          (a, b) =>
+            (b.prepAheadDaysBefore ?? 1) - (a.prepAheadDaysBefore ?? 1) ||
+            a.dish.localeCompare(b.dish) ||
+            a.title.localeCompare(b.title)
+        ),
+    [mealDaySteps]
+  );
+
+  const moveStepToPrepAhead = (stepId: string, defaultDays = 1) => {
+    const target = steps.find((s) => s.id === stepId);
+    if (!target) return;
+    pushUndo(`Move "${target.title}" to Prep-Ahead`);
+    mutateEventSteps((s) =>
+      s.id === stepId
+        ? {
+            ...s,
+            movedToPrepAhead: true,
+            canPrepEarly: true,
+            prepAheadDaysBefore: s.prepAheadDaysBefore ?? defaultDays,
+          }
+        : s
+    );
+    showToast(`Moved "${target.title}" to Prep-Ahead`);
+  };
+
+  const moveStepToMealDay = (stepId: string) => {
+    const target = steps.find((s) => s.id === stepId);
+    if (!target) return;
+    pushUndo(`Move "${target.title}" to Meal Day`);
+    mutateEventSteps((s) => (s.id === stepId ? { ...s, movedToPrepAhead: false } : s));
+    showToast(`Moved "${target.title}" back to Meal-Day schedule`);
+  };
+
+  const moveAllCandidatesToPrepAhead = () => {
+    if (prepAheadCandidates.length === 0) return;
+    const ids = new Set(prepAheadCandidates.map((c) => c.id));
+    pushUndo(`Move ${ids.size} steps to Prep-Ahead`);
+    mutateEventSteps((s) =>
+      ids.has(s.id)
+        ? {
+            ...s,
+            movedToPrepAhead: true,
+            canPrepEarly: true,
+            prepAheadDaysBefore: s.prepAheadDaysBefore ?? 1,
+          }
+        : s
+    );
+    showToast(`Moved ${ids.size} step${ids.size === 1 ? '' : 's'} to Prep-Ahead`);
+  };
+
+  const updateStepDaysBefore = (stepId: string, days: number) => {
+    mutateEventSteps((s) =>
+      s.id === stepId ? { ...s, prepAheadDaysBefore: days, canPrepEarly: true } : s
+    );
+  };
+
+  const handleSuggestPrepAhead = async () => {
+    setPrepSuggestLoading(true);
+    try {
+      let suggestions = detectLocalPrepAheadCandidates(steps);
+      if (settings.geminiApiKey.trim()) {
+        try {
+          const aiSuggestions = await suggestPrepAheadWithGemini(
+            settings.geminiApiKey,
+            activeEvent.mealItems,
+            steps,
+            activeEvent.notes
+          );
+          if (aiSuggestions.length > 0) {
+            suggestions = aiSuggestions;
+          }
+        } catch {
+          // Graceful fallback to offline culinary heuristics
+        }
+      }
+      if (suggestions.length === 0) {
+        showToast('No additional prep-ahead candidates found');
+        return;
+      }
+      const byId = new Map(suggestions.map((sg) => [sg.stepId, sg]));
+      pushUndo('Suggest prep-ahead steps');
+      mutateEventSteps((s) => {
+        const sg = byId.get(s.id);
+        if (!sg) return s;
+        return {
+          ...s,
+          canPrepEarly: true,
+          prepAheadDaysBefore: s.prepAheadDaysBefore ?? sg.suggestedDaysBefore,
+          preservationNotes: s.preservationNotes?.trim() || sg.preservationNotes,
+        };
+      });
+      showToast(
+        `Flagged ${suggestions.length} prep-ahead candidate${suggestions.length === 1 ? '' : 's'}`
+      );
+    } finally {
+      setPrepSuggestLoading(false);
+    }
+  };
+
+  // Partition steps for Active Timers (Meal-Day + Prep-Ahead), Vertical Timeline, and Completed
+  const activeSteps = useMemo(() => {
+    const activeScheduled = schedule.steps.filter(
+      (s) => s.status === 'running' || s.status === 'paused'
+    );
+    const activePrep: ScheduledStep[] = prepAheadSteps
+      .filter((s) => s.status === 'running' || s.status === 'paused')
+      .map((s) => ({
+        ...s,
+        resolvedApplianceId: s.applianceId,
+        startMin: 0,
+        endMin: s.durationMin,
+        laneRow: 0,
+        slackMin: 0,
+        isCritical: false,
+        effectivePrereqs: [],
+        effectiveDependents: [],
+        isDelayed: false,
+        delayMin: 0,
+      }));
+    return [...activeScheduled, ...activePrep].sort((a, b) => a.remainingSec - b.remainingSec);
+  }, [schedule.steps, prepAheadSteps]);
 
   const hasRingingTimer = useMemo(
     () =>
@@ -2165,6 +2318,11 @@ export function App() {
                             {s.title}
                           </div>
                           <div className="timer-meta">
+                            {s.movedToPrepAhead && (
+                              <span className="pill prep-ahead">
+                                <Refrigerator size={9} /> Prep-Ahead
+                              </span>
+                            )}
                             <span>{app?.name}</span>
                             {(s.effectiveMode || s.applianceMode) && (
                               <span
@@ -2440,6 +2598,67 @@ export function App() {
                 </div>
               );
             })()}
+
+            {/* Unfinished Prep-Ahead Recovery Banner */}
+            {incompletePrepAheadSteps.length > 0 && (
+              <div className="prep-ahead-banner" role="region" aria-label="Unfinished Prep-Ahead Steps">
+                <button
+                  type="button"
+                  className="prep-ahead-banner-header"
+                  onClick={() => setPrepBannerExpanded((v) => !v)}
+                  aria-expanded={prepBannerExpanded}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Refrigerator size={13} color="var(--accent-brass)" />
+                    <span>Unfinished Prep-Ahead ({incompletePrepAheadSteps.length})</span>
+                  </span>
+                  {prepBannerExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                </button>
+                {prepBannerExpanded && (
+                  <div className="prep-ahead-banner-list">
+                    {incompletePrepAheadSteps.map((ps) => {
+                      const dishColor = getDishColorByName(ps.dish, dishColorMap);
+                      return (
+                        <div key={ps.id} className="prep-ahead-banner-item">
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              <span
+                                className="dish-badge-dot"
+                                style={{ background: dishColor }}
+                              />
+                              <span style={{ fontWeight: 600, fontSize: '0.78rem' }}>{ps.title}</span>
+                              <span className="pill prep-ahead">
+                                {formatDaysBeforeShort(ps.prepAheadDaysBefore ?? 1)}
+                              </span>
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: 4, flexShrink: 0, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: '2px 7px', fontSize: '0.7rem' }}
+                              title="Already prepared ahead — mark complete"
+                              onClick={() => completeStep(ps.id)}
+                            >
+                              <Check size={11} /> Mark Done
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: '2px 7px', fontSize: '0.7rem' }}
+                              title="Couldn't prep early — fold back into today's schedule"
+                              onClick={() => moveStepToMealDay(ps.id)}
+                            >
+                              <ArrowRightLeft size={11} /> Meal Day
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Chronological Vertical Timeline */}
             <div>
@@ -2775,7 +2994,45 @@ export function App() {
                               </span>
                             )}
                             {s.isDelayed && <span className="pill delayed">+{s.delayMin}m</span>}
+                            {isPrepAheadCandidate(s) && (
+                              <span
+                                className="pill prep-ahead"
+                                title={
+                                  s.preservationNotes
+                                    ? `Can prep ahead (${formatDaysBeforeShort(s.prepAheadDaysBefore)}): ${s.preservationNotes}`
+                                    : 'Can be prepared ahead of meal day'
+                                }
+                              >
+                                <Refrigerator size={9} /> Can Prep Ahead
+                              </span>
+                            )}
                           </div>
+                          {isPrepAheadCandidate(s) && (
+                            <div
+                              style={{
+                                marginTop: 6,
+                                paddingTop: 5,
+                                borderTop: '1px dashed var(--border-light)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 6,
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <span style={{ fontSize: '0.68rem', color: 'var(--ink-muted)' }}>
+                                {formatDaysBeforeShort(s.prepAheadDaysBefore ?? 1)} · off meal-day rush
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '2px 7px', fontSize: '0.69rem' }}
+                                onClick={() => moveStepToPrepAhead(s.id, s.prepAheadDaysBefore ?? 1)}
+                              >
+                                <Refrigerator size={10} /> Prep Ahead
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
@@ -2887,10 +3144,10 @@ export function App() {
           onDoubleClick={() => setKitchenWidth(360)}
         />
 
-        {/* Right: Dish Board (default) or Optional Gantt Timeline */}
+        {/* Right: Dish Board (default), Prep-Ahead, or Optional Gantt Timeline */}
         <section className="right-workspace-pane">
           <div className="panel-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <div className="view-segmented-toggle" role="tablist" aria-label="Workspace view">
                 <button
                   type="button"
@@ -2900,6 +3157,26 @@ export function App() {
                   onClick={() => setRightView('dishes')}
                 >
                   <Columns3 size={14} /> Dish Board
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightView === 'prep'}
+                  className={`view-toggle-btn ${rightView === 'prep' ? 'active' : ''}`}
+                  onClick={() => setRightView('prep')}
+                >
+                  <Refrigerator size={14} /> Prep-Ahead
+                  {prepAheadSteps.length > 0 && (
+                    <span
+                      className={`view-toggle-badge ${
+                        incompletePrepAheadSteps.length > 0 ? 'is-pending' : ''
+                      }`}
+                    >
+                      {incompletePrepAheadSteps.length > 0
+                        ? incompletePrepAheadSteps.length
+                        : prepAheadSteps.length}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -2914,7 +3191,7 @@ export function App() {
               <span style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
                 {activeEvent.mealItems.length} dish{activeEvent.mealItems.length === 1 ? '' : 'es'}
                 {' · '}
-                {schedule.steps.filter((s) => s.status === 'done').length}/{schedule.steps.length} done
+                {steps.filter((s) => s.status === 'done').length}/{steps.length} done
               </span>
             </div>
 
@@ -2933,6 +3210,7 @@ export function App() {
               <DishBoard
                 mealItems={orderedMealItems}
                 scheduledSteps={schedule.steps}
+                prepAheadSteps={prepAheadSteps}
                 appliances={appliances}
                 nowMin={nowMin}
                 isAutoSim={isAutoSim}
@@ -2943,6 +3221,10 @@ export function App() {
                 onHoverDish={setHoveredDish}
                 onFilterDish={(dishName) => setSelectedDish(dishName)}
                 onSelectStep={(step, parentItemId) => {
+                  setSelectedStepId(step.id);
+                  setEditingStep({ step, parentItemId });
+                }}
+                onSelectRawStep={(step, parentItemId) => {
                   setSelectedStepId(step.id);
                   setEditingStep({ step, parentItemId });
                 }}
@@ -2961,6 +3243,35 @@ export function App() {
                 onReopenStep={reopenStep}
                 onExtendStep={extendStep}
                 onMuteAlarm={(stepId) => setMutedAlarms((prev) => new Set(prev).add(stepId))}
+                onMoveToPrepAhead={moveStepToPrepAhead}
+                onMoveToMealDay={moveStepToMealDay}
+              />
+            ) : rightView === 'prep' ? (
+              <PrepAheadView
+                prepAheadSteps={prepAheadSteps}
+                candidateSteps={prepAheadCandidates}
+                appliances={appliances}
+                dishColorMap={dishColorMap}
+                mutedAlarms={mutedAlarms}
+                hoveredDish={hoveredDish}
+                suggestLoading={prepSuggestLoading}
+                hasApiKey={Boolean(settings.geminiApiKey.trim())}
+                onHoverDish={setHoveredDish}
+                onSelectStep={(step) => {
+                  setSelectedStepId(step.id);
+                  setEditingStep({ step });
+                }}
+                onStartStep={startStep}
+                onPauseStep={pauseStep}
+                onCompleteStep={completeStep}
+                onReopenStep={reopenStep}
+                onExtendStep={extendStep}
+                onMuteAlarm={(stepId) => setMutedAlarms((prev) => new Set(prev).add(stepId))}
+                onMoveToMealDay={moveStepToMealDay}
+                onMoveToPrepAhead={moveStepToPrepAhead}
+                onMoveAllCandidates={moveAllCandidatesToPrepAhead}
+                onUpdateDaysBefore={updateStepDaysBefore}
+                onSuggestPrepAhead={handleSuggestPrepAhead}
               />
             ) : (
               <GanttTimeline

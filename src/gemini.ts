@@ -9,6 +9,7 @@ import type {
 } from './types';
 import { computeSchedule, formatTimeMin } from './scheduler';
 import { formatWeightLabel, scaleIngredients } from './recipeScaler';
+import type { PrepAheadCandidateSuggestion } from './prepAhead';
 import { stepsToMealItems } from './workspace';
 
 function formatEventNotesSection(eventNotes?: string): string {
@@ -102,7 +103,7 @@ Rules:
   }`;
 }
 
-export const GEMINI_SKILL_VERSION = '1.3.0';
+export const GEMINI_SKILL_VERSION = '1.4.0';
 
 export function buildGeminiSkillInstructions(appliances: Appliance[]): string {
   const appSummary = appliances
@@ -168,6 +169,7 @@ ${categories.map((c) => `- "category:${c}"`).join('\n') || '- (none)'}
         "mustFinishByDinner": true,
         "requiresTimer": false,
         "canPrepEarly": true,
+        "prepAheadDaysBefore": 1,
         "earlyPrepMinBefore": 15,
         "earlyPrepMaxBefore": 240,
         "preservationNotes": "Keep covered until ready to heat",
@@ -230,7 +232,8 @@ ${categories.map((c) => `- "category:${c}"`).join('\n') || '- (none)'}
    - Adjust cook time and resting time based on both the recipe and **USDA food-safety standards** (accounting for bone-in, stuffed vs. unstuffed, and convection vs. conventional).
    - Set optional \`"baseWeight"\` (standard recipe weight), \`"actualWeight"\` (user's event weight if different), \`"weightUnit"\` (\`"lb"\` | \`"oz"\` | \`"kg"\`), and \`"safeInternalTempF"\` (e.g., \`165\` for poultry/stuffing, \`145\` for whole beef/pork/lamb roasts, \`140\` for precooked ham).
    - Mention the safe minimum internal temperature check in the primary cooking step's \`"notes"\`.
-9. When the user says they are ready to import, return **ONLY the JSON code block** with no extra commentary inside the JSON.`;
+9. **Pre-Meal-Day Prep-Ahead Candidates**: For steps that can safely be completed 1–2+ days before meal day and stored/refrigerated (e.g., sauces, stocks, brining/seasoning raw poultry overnight, chopping sturdy veggies, baking pie crusts), set \`"canPrepEarly": true\`, \`"prepAheadDaysBefore": 1\` (or \`2\` for 2+ days ahead), and concise refrigeration/reheating instructions in \`"preservationNotes"\`.
+10. When the user says they are ready to import, return **ONLY the JSON code block** with no extra commentary inside the JSON.`;
 }
 
 export function parseImportedSteps(rawInput: string, appliances: Appliance[]): MealStep[] {
@@ -321,6 +324,13 @@ export function parseImportedSteps(rawInput: string, appliances: Appliance[]): M
           ? Math.max(0, Number(item.earlyPrepMaxBefore) || 0)
           : undefined,
       preservationNotes: item.preservationNotes ? String(item.preservationNotes) : undefined,
+      prepAheadDaysBefore:
+        item.prepAheadDaysBefore !== undefined &&
+        Number.isFinite(Number(item.prepAheadDaysBefore)) &&
+        Number(item.prepAheadDaysBefore) >= 0
+          ? Math.round(Number(item.prepAheadDaysBefore))
+          : undefined,
+      movedToPrepAhead: item.movedToPrepAhead === true ? true : undefined,
       notes: item.notes ? String(item.notes) : undefined,
       status: 'pending',
       remainingSec: durationMin * 60,
@@ -1635,3 +1645,80 @@ export async function evaluateAndVerifyScheduleWithGemini(
     },
   };
 }
+
+/**
+ * Asks Gemini to identify pending Meal-Day steps that can safely be prepared
+ * 1–2+ days before meal day and stored/refrigerated.
+ */
+export async function suggestPrepAheadWithGemini(
+  apiKey: string,
+  mealItems: MealItem[],
+  steps: MealStep[],
+  eventNotes?: string
+): Promise<PrepAheadCandidateSuggestion[]> {
+  const candidates = steps.filter(
+    (s) => !s.movedToPrepAhead && s.stepKind !== 'preheat' && s.status === 'pending'
+  );
+  if (candidates.length === 0) return [];
+
+  const stepLines = candidates
+    .map(
+      (s) =>
+        `- stepId: "${s.id}", dish: "${s.dish}", title: "${s.title}", durationMin: ${s.durationMin}, appliance: "${s.applianceId}"${
+          s.temperature ? ` @ ${s.temperature}°F` : ''
+        }${s.notes ? ` — notes: "${s.notes.slice(0, 120)}"` : ''}`
+    )
+    .join('\n');
+
+  const dishHints = mealItems
+    .filter((it) => it.prepAheadNotes?.trim())
+    .map((it) => `- ${it.name}: ${it.prepAheadNotes!.trim()}`)
+    .join('\n');
+
+  const prompt = `You are a culinary food-safety expert reviewing a multi-dish meal schedule to reduce meal-day stress.
+${formatEventNotesSection(eventNotes)}${
+    dishHints ? `\nExisting dish prep-ahead notes:\n${dishHints}\n` : ''
+  }
+Pending Meal-Day steps:
+${stepLines}
+
+Identify ONLY steps that can SAFELY be completed 1–2+ days before meal day and stored/refrigerated without hurting texture or food safety (e.g., simmering cranberry sauce, brining/seasoning raw turkey overnight, peeling & submerging potatoes in cold water, baking pie crusts, chopping sturdy veggies, making stocks/dressings). Do NOT suggest final roasting/baking of main dishes that should be served fresh, resting/carving, or reheating rolls.
+
+Return ONLY a valid JSON array (empty array [] if none qualify):
+[
+  {
+    "stepId": "exact-step-id",
+    "suggestedDaysBefore": 1,
+    "reason": "Short reason why this works well ahead of time",
+    "preservationNotes": "Concise storage/refrigeration & day-of transition tip"
+  }
+]`;
+
+  const rawText = await callGeminiWithFallback(apiKey, {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.2,
+    },
+  });
+
+  let cleaned = rawText.trim();
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch) cleaned = fenceMatch[1].trim();
+  const parsed = JSON.parse(cleaned) as unknown;
+  const arr = Array.isArray(parsed) ? parsed : [];
+  const validIds = new Set(candidates.map((c) => c.id));
+
+  return arr
+    .filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null)
+    .filter((x) => validIds.has(String(x.stepId ?? '')))
+    .map((x) => ({
+      stepId: String(x.stepId),
+      suggestedDaysBefore: Math.max(0, Math.min(5, Math.round(Number(x.suggestedDaysBefore) || 1))),
+      reason: String(x.reason ?? 'Safe to prepare ahead and refrigerate.').trim(),
+      preservationNotes: String(
+        x.preservationNotes ?? 'Cover tightly and refrigerate until meal day.'
+      ).trim(),
+    }));
+}
+

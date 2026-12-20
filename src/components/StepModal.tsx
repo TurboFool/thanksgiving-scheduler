@@ -50,6 +50,12 @@ export const StepModal: React.FC<StepModalProps> = ({
     step?.earlyPrepMaxBefore ?? 240
   );
   const [preservationNotes, setPreservationNotes] = useState(step?.preservationNotes ?? '');
+  const [prepAheadDaysBefore, setPrepAheadDaysBefore] = useState<number>(
+    step?.prepAheadDaysBefore ?? 1
+  );
+  const [movedToPrepAhead, setMovedToPrepAhead] = useState<boolean>(
+    Boolean(step?.movedToPrepAhead)
+  );
   const [notes, setNotes] = useState(step?.notes ?? '');
 
   const selectedApp = appliances.find((a) => a.id === applianceId);
@@ -114,6 +120,8 @@ export const StepModal: React.FC<StepModalProps> = ({
       earlyPrepMinBefore: canPrepEarly ? Math.max(0, Number(earlyPrepMinBefore) || 0) : undefined,
       earlyPrepMaxBefore: canPrepEarly ? Math.max(0, Number(earlyPrepMaxBefore) || 0) : undefined,
       preservationNotes: canPrepEarly ? preservationNotes.trim() || undefined : undefined,
+      prepAheadDaysBefore: canPrepEarly ? prepAheadDaysBefore : undefined,
+      movedToPrepAhead: canPrepEarly && movedToPrepAhead ? true : undefined,
       notes: notes.trim() || undefined,
       status: step?.status ?? 'pending',
       remainingSec:
@@ -347,6 +355,30 @@ export const StepModal: React.FC<StepModalProps> = ({
                 </label>
                 {canPrepEarly && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: '0.8rem' }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span>Recommended lead time:</span>
+                        <select
+                          aria-label="Recommended lead time"
+                          value={prepAheadDaysBefore}
+                          onChange={(e) => setPrepAheadDaysBefore(Number(e.target.value))}
+                          style={{ padding: '3px 6px', fontSize: '0.78rem' }}
+                        >
+                          <option value={0}>Earlier same day / Flexible</option>
+                          <option value={1}>1 Day Before</option>
+                          <option value={2}>2 Days Before</option>
+                          <option value={3}>3+ Days Before</option>
+                        </select>
+                      </label>
+                      <label className="dep-check-item" style={{ fontSize: '0.78rem' }}>
+                        <input
+                          type="checkbox"
+                          checked={movedToPrepAhead}
+                          onChange={(e) => setMovedToPrepAhead(e.target.checked)}
+                        />
+                        <span>Move to Prep-Ahead tab (off Meal-Day timeline)</span>
+                      </label>
+                    </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: '0.8rem' }}>
                       <span>Early prep window:</span>
                       <input

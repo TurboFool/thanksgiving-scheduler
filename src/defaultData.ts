@@ -89,6 +89,9 @@ export const DEFAULT_STEPS: MealStep[] = [
     applianceId: 'stovetop',
     slotsRequired: 1,
     dependencies: [],
+    canPrepEarly: true,
+    prepAheadDaysBefore: 2,
+    preservationNotes: 'Cool completely, refrigerate airtight up to 3 days; serve chilled or room temp.',
     notes: 'Combine cranberries, sugar, orange zest & water; simmer until burst.',
   }),
   makeStep({
@@ -99,6 +102,9 @@ export const DEFAULT_STEPS: MealStep[] = [
     applianceId: 'counter',
     slotsRequired: 2,
     dependencies: [],
+    canPrepEarly: true,
+    prepAheadDaysBefore: 1,
+    preservationNotes: 'Place uncovered on a rimmed rack in the fridge overnight to dry skin; pull out 30m before roasting.',
     notes: 'Pat dry, herb butter under skin, tie legs.',
   }),
   makeStep({
@@ -140,6 +146,9 @@ export const DEFAULT_STEPS: MealStep[] = [
     applianceId: 'counter',
     slotsRequired: 1,
     dependencies: [],
+    canPrepEarly: true,
+    prepAheadDaysBefore: 1,
+    preservationNotes: 'Submerge cubed potatoes completely in cold salted water and refrigerate overnight; drain before boiling.',
     notes: '5 lbs Yukon Gold, cut into even 1.5-inch chunks.',
   }),
   makeStep({

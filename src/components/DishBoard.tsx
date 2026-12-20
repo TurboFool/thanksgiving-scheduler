@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Check,
   Edit3,
   Filter,
@@ -8,17 +9,20 @@ import {
   Pause,
   Play,
   Plus,
+  Refrigerator,
   Thermometer,
   Utensils,
 } from 'lucide-react';
-import type { Appliance, MealItem, ScheduledStep } from '../types';
+import type { Appliance, MealItem, MealStep, ScheduledStep } from '../types';
 import { formatCountdownSec, formatDuration, formatTimeMin } from '../scheduler';
 import { formatWeightLabel } from '../recipeScaler';
 import { getDishColorByName } from '../dishColors';
+import { formatDaysBeforeShort, isPrepAheadCandidate } from '../prepAhead';
 
 interface DishBoardProps {
   mealItems: MealItem[];
   scheduledSteps: ScheduledStep[];
+  prepAheadSteps: MealStep[];
   appliances: Appliance[];
   nowMin: number;
   isAutoSim: boolean;
@@ -29,6 +33,7 @@ interface DishBoardProps {
   onHoverDish: (dishName: string | null) => void;
   onFilterDish: (dishName: string | null) => void;
   onSelectStep: (step: ScheduledStep, parentItemId?: string) => void;
+  onSelectRawStep: (step: MealStep, parentItemId?: string) => void;
   onAddStep: (item: MealItem) => void;
   onEditDish: (item: MealItem) => void;
   onAddDish: () => void;
@@ -38,6 +43,8 @@ interface DishBoardProps {
   onReopenStep: (stepId: string) => void;
   onExtendStep: (stepId: string, extraMin: number) => void;
   onMuteAlarm: (stepId: string) => void;
+  onMoveToPrepAhead: (stepId: string, defaultDays?: number) => void;
+  onMoveToMealDay: (stepId: string) => void;
 }
 
 function formatFinishLabel(item: MealItem): string {
@@ -57,6 +64,7 @@ function formatFinishLabel(item: MealItem): string {
 export const DishBoard: React.FC<DishBoardProps> = ({
   mealItems,
   scheduledSteps,
+  prepAheadSteps,
   appliances,
   nowMin,
   isAutoSim,
@@ -67,6 +75,7 @@ export const DishBoard: React.FC<DishBoardProps> = ({
   onHoverDish,
   onFilterDish,
   onSelectStep,
+  onSelectRawStep,
   onAddStep,
   onEditDish,
   onAddDish,
@@ -76,9 +85,12 @@ export const DishBoard: React.FC<DishBoardProps> = ({
   onReopenStep,
   onExtendStep,
   onMuteAlarm,
+  onMoveToPrepAhead,
+  onMoveToMealDay,
 }) => {
   const applianceMap = new Map(appliances.map((a) => [a.id, a]));
   const stepById = new Map(scheduledSteps.map((s) => [s.id, s]));
+  const prepStepById = new Map(prepAheadSteps.map((s) => [s.id, s]));
 
   if (mealItems.length === 0) {
     return (
@@ -100,11 +112,16 @@ export const DishBoard: React.FC<DishBoardProps> = ({
       {mealItems.map((item) => {
         const dishColor = getDishColorByName(item.name, dishColorMap);
         const itemStepIds = new Set(item.steps.map((s) => s.id));
+        const colPrepSteps = prepAheadSteps
+          .filter((s) => itemStepIds.has(s.id))
+          .sort((a, b) => (b.prepAheadDaysBefore ?? 1) - (a.prepAheadDaysBefore ?? 1));
         const colSteps = scheduledSteps
           .filter((s) => itemStepIds.has(s.id))
           .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
-        const doneCount = colSteps.filter((s) => s.status === 'done').length;
-        const totalCount = colSteps.length;
+        const doneCount =
+          colSteps.filter((s) => s.status === 'done').length +
+          colPrepSteps.filter((s) => s.status === 'done').length;
+        const totalCount = colSteps.length + colPrepSteps.length;
         const progressPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
         const maxSlipMin = colSteps
           .filter((s) => s.status !== 'done' && s.isDelayed)
@@ -234,7 +251,155 @@ export const DishBoard: React.FC<DishBoardProps> = ({
 
             {/* Vertically Scrollable Cascading Steps */}
             <div className="dish-col-steps">
-              {colSteps.length === 0 ? (
+              {colPrepSteps.map((ps) => {
+                const isActive = ps.status === 'running' || ps.status === 'paused';
+                const isUntimed = ps.requiresTimer === false;
+                const isOvertime = !isUntimed && ps.status === 'running' && ps.remainingSec <= 0;
+                const isRinging = isOvertime && !mutedAlarms.has(ps.id);
+                const totalPlannedSec = Math.max(60, (ps.durationMin + (ps.addedMin || 0)) * 60);
+                const timerPct = Math.max(
+                  0,
+                  Math.min(100, ((totalPlannedSec - ps.remainingSec) / totalPlannedSec) * 100)
+                );
+                return (
+                  <div
+                    key={ps.id}
+                    className={[
+                      'dish-step-card',
+                      'is-prep-ahead',
+                      ps.status === 'done' ? 'is-done' : '',
+                      isActive ? 'is-active' : '',
+                      isRinging ? 'is-ringing' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    onClick={() => onSelectRawStep(ps, item.id)}
+                  >
+                    <div className="dish-step-top">
+                      <button
+                        type="button"
+                        className={`dish-step-check ${ps.status === 'done' ? 'checked' : ''}`}
+                        style={
+                          ps.status === 'done'
+                            ? { background: dishColor, borderColor: dishColor }
+                            : undefined
+                        }
+                        aria-label={
+                          ps.status === 'done' ? `Reopen ${ps.title}` : `Mark ${ps.title} done`
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (ps.status === 'done') onReopenStep(ps.id);
+                          else onCompleteStep(ps.id);
+                        }}
+                      >
+                        {ps.status === 'done' && <Check size={11} strokeWidth={3} />}
+                      </button>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          className="dish-step-title"
+                          style={{
+                            textDecoration: ps.status === 'done' ? 'line-through' : undefined,
+                          }}
+                        >
+                          {ps.title}
+                        </div>
+                      </div>
+                      <span className="pill prep-ahead">
+                        <Refrigerator size={9} /> {formatDaysBeforeShort(ps.prepAheadDaysBefore ?? 1)}
+                      </span>
+                    </div>
+
+                    {isActive && !isUntimed && (
+                      <div className="dish-step-timer" onClick={(e) => e.stopPropagation()}>
+                        <div className="dish-step-timer-row">
+                          <span className="mono dish-step-countdown">
+                            {formatCountdownSec(ps.remainingSec)}
+                          </span>
+                          <div style={{ display: 'flex', gap: 4 }}>
+                            {isRinging && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '2px 6px', fontSize: '0.68rem' }}
+                                onClick={() => onMuteAlarm(ps.id)}
+                              >
+                                Silence
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: '2px 6px', fontSize: '0.68rem' }}
+                              onClick={() => onExtendStep(ps.id, 5)}
+                            >
+                              +5m
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: '2px 6px', fontSize: '0.68rem' }}
+                              onClick={() =>
+                                ps.status === 'running' ? onPauseStep(ps.id) : onStartStep(ps.id)
+                              }
+                            >
+                              {ps.status === 'running' ? <Pause size={11} /> : <Play size={11} />}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ padding: '2px 7px', fontSize: '0.68rem' }}
+                              onClick={() => onCompleteStep(ps.id)}
+                            >
+                              <Check size={11} /> Done
+                            </button>
+                          </div>
+                        </div>
+                        <div className="progress-track" style={{ height: 5, marginTop: 5 }}>
+                          <div
+                            className="progress-fill"
+                            style={{
+                              width: `${timerPct}%`,
+                              background: isOvertime ? 'var(--status-crimson)' : dishColor,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="dish-step-meta">
+                      <span>Prep-Ahead · {formatDuration(ps.durationMin + (ps.addedMin || 0))}</span>
+                      {ps.preservationNotes && (
+                        <span style={{ color: 'var(--ink-muted)' }}>· {ps.preservationNotes}</span>
+                      )}
+                    </div>
+
+                    <div className="dish-step-footer" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ padding: '2px 6px', fontSize: '0.69rem' }}
+                        onClick={() => onMoveToMealDay(ps.id)}
+                        title="Couldn't prep ahead? Move back to Meal-Day timeline"
+                      >
+                        <ArrowRightLeft size={10} /> Meal Day
+                      </button>
+                      {ps.status === 'pending' && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: '2px 8px', fontSize: '0.69rem' }}
+                          onClick={() => onStartStep(ps.id)}
+                        >
+                          <Play size={10} /> Start
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {colSteps.length === 0 && colPrepSteps.length === 0 ? (
                 <div className="dish-col-empty">
                   <span>No steps yet.</span>
                   <button
@@ -253,6 +418,9 @@ export const DishBoard: React.FC<DishBoardProps> = ({
                     .map((id) => stepById.get(id))
                     .filter((p): p is ScheduledStep => Boolean(p));
                   const incompletePrereqs = prereqSteps.filter((p) => p.status !== 'done');
+                  const incompletePrepPrereqs = s.dependencies
+                    .map((id) => prepStepById.get(id))
+                    .filter((p): p is MealStep => Boolean(p) && p!.status !== 'done');
                   const prereqsDone = incompletePrereqs.length === 0;
                   const delayedPrereq = incompletePrereqs.find(
                     (p) => p.isDelayed || (p.status === 'running' && p.remainingSec <= 0)
@@ -431,11 +599,24 @@ export const DishBoard: React.FC<DishBoardProps> = ({
                             Early -{s.pulledUpMin}m
                           </span>
                         )}
+                        {isPrepAheadCandidate(s) && (
+                          <span
+                            className="pill prep-ahead"
+                            title={
+                              s.preservationNotes
+                                ? `Can prep ahead (${formatDaysBeforeShort(s.prepAheadDaysBefore)}): ${s.preservationNotes}`
+                                : 'Can be prepared ahead of meal day'
+                            }
+                          >
+                            <Refrigerator size={9} /> Can Prep Ahead
+                          </span>
+                        )}
                       </div>
 
                       {/* Dependency & Push Callouts */}
                       {(s.isDelayed ||
                         incompletePrereqs.length > 0 ||
+                        incompletePrepPrereqs.length > 0 ||
                         s.transitionBefore) &&
                         s.status !== 'done' && (
                           <div className="dish-push-callouts">
@@ -448,6 +629,38 @@ export const DishBoard: React.FC<DishBoardProps> = ({
                                 </span>
                               </div>
                             )}
+                            {incompletePrepPrereqs.map((pp) => (
+                              <div
+                                key={pp.id}
+                                className="dish-push-callout prep-needed"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                                  <Refrigerator size={11} style={{ flexShrink: 0 }} />
+                                  <span>
+                                    Prep-Ahead not done: <strong>{pp.title}</strong>
+                                  </span>
+                                </div>
+                                <div style={{ display: 'flex', gap: 4, marginTop: 3 }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    style={{ padding: '1px 6px', fontSize: '0.66rem' }}
+                                    onClick={() => onCompleteStep(pp.id)}
+                                  >
+                                    <Check size={10} /> Mark Done
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    style={{ padding: '1px 6px', fontSize: '0.66rem' }}
+                                    onClick={() => onMoveToMealDay(pp.id)}
+                                  >
+                                    <ArrowRightLeft size={10} /> Add to Meal Day
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
                             {incompletePrereqs.length > 0 && (
                               <div className="dish-push-callout waiting">
                                 Waiting on:{' '}
@@ -469,34 +682,45 @@ export const DishBoard: React.FC<DishBoardProps> = ({
                       {/* Compact Start Action for Pending */}
                       {s.status === 'pending' && (
                         <div className="dish-step-footer" onClick={(e) => e.stopPropagation()}>
-                          {isUntimed ? (
-                            <>
-                              <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)' }}>
-                                Prep · No timer
-                              </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            {isPrepAheadCandidate(s) ? (
                               <button
                                 type="button"
                                 className="btn btn-secondary"
-                                style={{ padding: '2px 8px', fontSize: '0.71rem' }}
-                                onClick={() => onStartStep(s.id)}
+                                style={{ padding: '2px 7px', fontSize: '0.69rem' }}
+                                title="Move this step off the Meal-Day timeline into the Prep-Ahead tab"
+                                onClick={() => onMoveToPrepAhead(s.id, s.prepAheadDaysBefore ?? 1)}
                               >
-                                Begin
+                                <Refrigerator size={10} /> Prep Ahead
                               </button>
-                            </>
-                          ) : (
-                            <>
+                            ) : (
                               <span style={{ fontSize: '0.7rem', color: 'var(--ink-muted)' }}>
-                                {prereqsDone ? 'Ready to start' : 'Dependent step'}
+                                {isUntimed
+                                  ? 'Prep · No timer'
+                                  : prereqsDone
+                                  ? 'Ready to start'
+                                  : 'Dependent step'}
                               </span>
-                              <button
-                                type="button"
-                                className="btn btn-primary"
-                                style={{ padding: '2px 8px', fontSize: '0.71rem' }}
-                                onClick={() => onStartStep(s.id)}
-                              >
-                                <Play size={10} /> Start
-                              </button>
-                            </>
+                            )}
+                          </div>
+                          {isUntimed ? (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: '2px 8px', fontSize: '0.71rem' }}
+                              onClick={() => onStartStep(s.id)}
+                            >
+                              Begin
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ padding: '2px 8px', fontSize: '0.71rem' }}
+                              onClick={() => onStartStep(s.id)}
+                            >
+                              <Play size={10} /> Start
+                            </button>
                           )}
                         </div>
                       )}
