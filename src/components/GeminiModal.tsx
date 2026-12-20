@@ -456,64 +456,215 @@ export const GeminiModal: React.FC<GeminiModalProps> = ({
                 </div>
               )}
 
-              {(proposedUpdates.length > 0 || proposedPreheats.length > 0) && (
-                <div
-                  style={{
-                    padding: 10,
-                    borderRadius: 'var(--radius-sm)',
-                    background: 'var(--status-amber-soft)',
-                    border: '1px solid var(--status-amber)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                    fontSize: '0.78rem',
-                  }}
-                >
-                  <div style={{ fontWeight: 700 }}>
-                    Proposed Timeline Adjustments ({proposedUpdates.length + proposedPreheats.length}):
-                  </div>
-                  {proposedPreheats.map((p, idx) => (
-                    <div key={`ph-${idx}`}>
-                      • <strong>[New Preheat] {p.title}</strong> → {p.applianceId}
-                      {p.applianceMode ? ` · ${p.applianceMode}` : ''}
-                      {` · ${p.durationMin}m`}
-                      {p.temperature !== undefined ? ` · ${p.temperature}°F` : ''}
-                      {p.dependentStepIds.length > 0
-                        ? ` (before ${p.dependentStepIds.join(', ')})`
-                        : ''}{' '}
-                      — <span style={{ color: 'var(--ink-secondary)' }}>{p.reason}</span>
+              {(proposedUpdates.length > 0 || proposedPreheats.length > 0) && (() => {
+                const applianceNameMap = new Map(appliances.map((a) => [a.id, a.name]));
+                const scheduledStepMap = new Map(scheduledSteps.map((s) => [s.id, s]));
+                const rawStepMap = new Map(steps.map((s) => [s.id, s]));
+                const preheatProposalMap = new Map(proposedPreheats.map((p) => [p.id, p]));
+
+                const formatApplianceLabel = (id: string): string => {
+                  if (!id) return 'Unassigned';
+                  if (id.startsWith('category:')) return `Any ${id.slice('category:'.length)}`;
+                  return applianceNameMap.get(id) ?? id;
+                };
+
+                const formatStepRef = (id: string): string => {
+                  const s = scheduledStepMap.get(id) ?? rawStepMap.get(id);
+                  if (s) return s.dish ? `${s.dish}: ${s.title}` : s.title;
+                  const ph = preheatProposalMap.get(id);
+                  if (ph) return ph.title;
+                  return id;
+                };
+
+                return (
+                  <div
+                    style={{
+                      padding: 10,
+                      borderRadius: 'var(--radius-sm)',
+                      background: 'var(--status-amber-soft)',
+                      border: '1px solid var(--status-amber)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                      fontSize: '0.78rem',
+                    }}
+                  >
+                    <div style={{ fontWeight: 700 }}>
+                      Proposed Timeline Adjustments ({proposedUpdates.length + proposedPreheats.length}):
                     </div>
-                  ))}
-                  {proposedUpdates.map((u, idx) => (
-                    <div key={idx}>
-                      • <strong>{u.stepTitle}</strong>
-                      {u.applianceId !== undefined ? ` → ${u.applianceId || 'Unassigned'}` : ''}
-                      {u.applianceMode ? ` · ${u.applianceMode}${u.modePreference === 'required' ? ' (req)' : ''}` : ''}
-                      {u.durationMin !== undefined ? ` · ${u.durationMin}m` : ''}
-                      {u.temperature !== undefined ? ` · ${u.temperature}°F` : ''}
-                      {u.slotsRequired !== undefined ? ` · ${u.slotsRequired} slots` : ''} —{' '}
-                      <span style={{ color: 'var(--ink-secondary)' }}>{u.reason}</span>
+                    <div className="gemini-proposal-list">
+                      {proposedPreheats.map((p, idx) => (
+                        <div key={`ph-${idx}`} className="gemini-proposal-item">
+                          <div className="gemini-proposal-header">
+                            <span className="pill" style={{ background: 'var(--accent-sage-soft)', color: 'var(--accent-sage)', border: '1px solid rgba(47, 107, 79, 0.28)' }}>
+                              New Preheat
+                            </span>
+                            <strong>{p.title}</strong>
+                          </div>
+                          <div className="gemini-proposal-changes">
+                            <span className="gemini-change-chip">
+                              Appliance: {formatApplianceLabel(p.applianceId)}
+                            </span>
+                            {p.applianceMode && (
+                              <span className="gemini-change-chip">Mode: {p.applianceMode}</span>
+                            )}
+                            <span className="gemini-change-chip mono">
+                              Duration: {p.durationMin}m
+                            </span>
+                            {p.temperature !== undefined && (
+                              <span className="gemini-change-chip mono">
+                                Temp: {p.temperature}°F
+                              </span>
+                            )}
+                            {p.dependentStepIds.length > 0 && (
+                              <span className="gemini-change-chip">
+                                Before: {p.dependentStepIds.map(formatStepRef).join(', ')}
+                              </span>
+                            )}
+                          </div>
+                          {p.reason && <div className="gemini-proposal-reason">{p.reason}</div>}
+                        </div>
+                      ))}
+
+                      {proposedUpdates.map((u, idx) => {
+                        const existing = scheduledStepMap.get(u.stepId);
+                        const rawExisting = rawStepMap.get(u.stepId);
+                        const dishLabel = existing?.dish || rawExisting?.dish || '';
+                        const titleLabel =
+                          existing?.title || rawExisting?.title || u.stepTitle || u.stepId;
+
+                        const changeChips: Array<{ text: string; mono?: boolean }> = [];
+
+                        if (typeof u.pinnedStartMin === 'number') {
+                          changeChips.push({
+                            text: existing
+                              ? `Start: ${formatTimeMin(existing.startMin)} → Pinned ${formatTimeMin(u.pinnedStartMin)}`
+                              : `Start: Pinned ${formatTimeMin(u.pinnedStartMin)}`,
+                            mono: true,
+                          });
+                        } else if (u.pinnedStartMin === null) {
+                          changeChips.push({
+                            text:
+                              existing?.pinnedStartMin !== undefined
+                                ? `Unpin start (was ${formatTimeMin(existing.pinnedStartMin)})`
+                                : 'Unpin start',
+                            mono: existing?.pinnedStartMin !== undefined,
+                          });
+                        }
+
+                        if (u.applianceId !== undefined) {
+                          const oldAppId = existing?.resolvedApplianceId ?? existing?.applianceId;
+                          const newLabel = formatApplianceLabel(u.applianceId);
+                          const oldLabel = oldAppId !== undefined ? formatApplianceLabel(oldAppId) : '';
+                          changeChips.push({
+                            text:
+                              oldLabel && oldLabel !== newLabel
+                                ? `Appliance: ${oldLabel} → ${newLabel}`
+                                : `Appliance: ${newLabel}`,
+                          });
+                        }
+
+                        if (u.applianceMode !== undefined) {
+                          const nextMode = u.applianceMode || 'Default';
+                          const reqTag = u.modePreference === 'required' ? ' (required)' : '';
+                          changeChips.push({
+                            text: existing?.applianceMode
+                              ? `Mode: ${existing.applianceMode} → ${nextMode}${reqTag}`
+                              : `Mode: ${nextMode}${reqTag}`,
+                          });
+                        }
+
+                        if (u.durationMin !== undefined) {
+                          changeChips.push({
+                            text: existing
+                              ? `Duration: ${existing.durationMin}m → ${u.durationMin}m`
+                              : `Duration: ${u.durationMin}m`,
+                            mono: true,
+                          });
+                        }
+
+                        if (u.temperature !== undefined) {
+                          changeChips.push({
+                            text:
+                              existing?.temperature !== undefined
+                                ? `Temp: ${existing.temperature}°F → ${u.temperature}°F`
+                                : `Temp: ${u.temperature}°F`,
+                            mono: true,
+                          });
+                        }
+
+                        if (u.slotsRequired !== undefined) {
+                          changeChips.push({
+                            text: existing
+                              ? `Slots: ${existing.slotsRequired} → ${u.slotsRequired}`
+                              : `Slots: ${u.slotsRequired}`,
+                            mono: true,
+                          });
+                        }
+
+                        if (u.dependencies !== undefined) {
+                          changeChips.push({
+                            text:
+                              u.dependencies.length > 0
+                                ? `After: ${u.dependencies.map(formatStepRef).join(', ')}`
+                                : 'After: None (cleared)',
+                          });
+                        }
+
+                        return (
+                          <div key={`${u.stepId}-${idx}`} className="gemini-proposal-item">
+                            <div className="gemini-proposal-header">
+                              {dishLabel && (
+                                <span
+                                  className="pill"
+                                  style={{
+                                    background: 'var(--bg-subtle)',
+                                    color: 'var(--ink-secondary)',
+                                    border: '1px solid var(--border-light)',
+                                  }}
+                                >
+                                  {dishLabel}
+                                </span>
+                              )}
+                              <strong>{titleLabel}</strong>
+                            </div>
+                            {changeChips.length > 0 && (
+                              <div className="gemini-proposal-changes">
+                                {changeChips.map((chip, cIdx) => (
+                                  <span
+                                    key={cIdx}
+                                    className={`gemini-change-chip ${chip.mono ? 'mono' : ''}`}
+                                  >
+                                    {chip.text}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {u.reason && <div className="gemini-proposal-reason">{u.reason}</div>}
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
-                  <div>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      style={{ marginTop: 4 }}
-                      disabled={appliedUpdates}
-                      onClick={() => {
-                        onApplyScheduleUpdates(proposedUpdates, proposedPreheats);
-                        setAppliedUpdates(true);
-                      }}
-                    >
-                      <Check size={14} />
-                      {appliedUpdates
-                        ? 'Applied Updates to Timeline!'
-                        : 'Apply Recommended Updates to Timeline'}
-                    </button>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ marginTop: 2 }}
+                        disabled={appliedUpdates}
+                        onClick={() => {
+                          onApplyScheduleUpdates(proposedUpdates, proposedPreheats);
+                          setAppliedUpdates(true);
+                        }}
+                      >
+                        <Check size={14} />
+                        {appliedUpdates
+                          ? 'Applied Updates to Timeline!'
+                          : 'Apply Recommended Updates to Timeline'}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <input

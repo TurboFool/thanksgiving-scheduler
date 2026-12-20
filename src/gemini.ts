@@ -1346,6 +1346,7 @@ Evaluate the current schedule for:
 5. Oven/appliance rack bottlenecks, temperature conflicts (including preheat/cooldown gaps), or steps that can be spread across multiple appliances in the same category.
 6. Steps finishing past Target Serve Time, excessive delays, or dishes that could be prepped early / moved to an earlier slot (use pinnedStartMin in minutes from midnight, or null to unpin).
 7. Any specific corrections or preferences the user asks for in the conversation.
+8. Clarity & naming: ALWAYS populate "stepTitle" on every "recommendedUpdates" entry, and ALWAYS use human-readable appliance names, dish names, and step titles (never raw IDs like "app-..." or "step-...") in "reply" and each "reason".
 
 IMPORTANT: If there is a conflict you CANNOT resolve automatically without a user decision (e.g., two dishes require incompatible oven temperatures or modes at the exact same time with no free oven, or total prep/cook exceeds available time), list concise questions in "unresolvedQuestions" so the user can choose.
 
@@ -1355,7 +1356,7 @@ Return ONLY a valid JSON object:
   "recommendedUpdates": [
     {
       "stepId": "exact-step-id-from-above",
-      "stepTitle": "Step title",
+      "stepTitle": "Exact human-readable step title",
       "applianceId": "optional-new-appliance-id-or-category:Oven",
       "applianceMode": "optional-mode-name",
       "modePreference": "preferred",
@@ -1400,10 +1401,22 @@ Only include fields in each update object that actually need to change, and omit
   });
 
   const parsed = extractJsonObject<Partial<ScheduleEvaluationResult>>(rawText);
+  const scheduledStepMap = new Map(scheduledSteps.map((s) => [s.id, s]));
   return {
     reply: String(parsed.reply ?? '').trim(),
     recommendedUpdates: Array.isArray(parsed.recommendedUpdates)
       ? parsed.recommendedUpdates
+          .filter((u): u is ScheduleAdjustmentProposal => Boolean(u && typeof u.stepId === 'string'))
+          .map((u) => {
+            const stepId = u.stepId.trim();
+            const existing = scheduledStepMap.get(stepId);
+            return {
+              ...u,
+              stepId,
+              stepTitle: String(u.stepTitle || '').trim() || existing?.title || stepId,
+              reason: String(u.reason || '').trim(),
+            };
+          })
       : [],
     newPreheatSteps: Array.isArray(parsed.newPreheatSteps)
       ? parsed.newPreheatSteps
@@ -1592,7 +1605,16 @@ export async function evaluateAndVerifyScheduleWithGemini(
 
     for (const u of res.recommendedUpdates) {
       const prev = mergedUpdates.get(u.stepId);
-      mergedUpdates.set(u.stepId, prev ? { ...prev, ...u } : u);
+      mergedUpdates.set(
+        u.stepId,
+        prev
+          ? {
+              ...prev,
+              ...u,
+              stepTitle: u.stepTitle || prev.stepTitle,
+            }
+          : u
+      );
     }
     for (const p of res.newPreheatSteps ?? []) {
       const prev = mergedPreheats.get(p.id);

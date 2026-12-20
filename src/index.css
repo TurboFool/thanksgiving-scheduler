@@ -2264,3 +2264,52 @@ textarea {
   border: 1px solid rgba(250, 247, 242, 0.16);
 }
 
+/* Gemini Schedule Optimizer Proposal Cards */
+.gemini-proposal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gemini-proposal-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid rgba(184, 134, 45, 0.32);
+}
+
+.gemini-proposal-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--ink-primary);
+}
+
+.gemini-proposal-changes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.gemini-change-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: var(--accent-sage);
+  background: var(--accent-sage-soft);
+  border: 1px solid rgba(47, 107, 79, 0.22);
+}
+
+.gemini-proposal-reason {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--ink-secondary);
+}

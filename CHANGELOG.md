@@ -5,6 +5,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.21.1] — 2026-12-20
+
+### Fixed
+- **Clear Dish, Step & Diff Labels in Gemini Schedule Optimizer (`src/components/GeminiModal.tsx`, `src/gemini.ts`, `src/index.css`)**:
+  - Each **Proposed Timeline Adjustment** now renders in a structured card showing the **dish pill**, **resolved step title**, explicit before → after **change chips** covering every editable field (`pinnedStartMin` / unpin, `applianceId` resolved to appliance name, `applianceMode`, `durationMin`, `temperature`, `slotsRequired`, and `dependencies` resolved to `Dish: Step Title`), and the reasoning below.
+  - Updated **New Preheat** proposals to display human-readable appliance names and dependent step names instead of raw IDs.
+  - Updated `evaluateAndAdjustScheduleWithGemini()` to instruct Gemini to always populate `stepTitle` and use human-readable names (never raw IDs), backfilled missing `stepTitle` values from `scheduledSteps`, and preserved `stepTitle` when merging multi-pass verification updates.
+
+---
+
 ## [2.21.0] — 2026-12-20
 
 ### Added
