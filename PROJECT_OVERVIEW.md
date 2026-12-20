@@ -16,21 +16,23 @@ Cooking a large family or holiday meal involves tightly coupled constraints:
 
 ## 2. Core Data Model (`src/types.ts`)
 
-- **`Appliance`**: `id`, `name`, `category?`, `supportedModes?`, `capacity`, `slotLabel`, `hasTemperature`, `tempTolerance`, `preheatBufferMin?`, `cooldownBufferMin?`, `color`
-- **`MealStep`**: `id`, `title`, `dish`, `stepKind?`, `durationMin`, `applianceId` (specific ID, `category:<Name>`, or `''` unassigned), `applianceMode?`, `modePreference?`, `slotsRequired`, `temperature?`, `dependencies[]`, `readyBeforeIds[]`, `relativeDeps?`, `mustFinishByDinner`, `requiresTimer?`, `finishConstraint?`, `pinnedStartMin?`, `canPrepEarly?`, `earlyPrepMinBefore?`, `earlyPrepMaxBefore?`, `preservationNotes?`, plus live timer fields.
-- **`MealItem`**: `id`, `name`, `course`, `servings?`, `portionMultiplier?`, `dietaryTags?`, `rawNotes`, `sourceUrl?`, `ingredients?`, `recipeInstructions?`, `convertedNotes`, `prepAheadNotes?`, `scalingReview?`, `finishConstraint`, `steps[]`, `aiProcessedAt?`, `manualChangeLog[]`, `libraryItemId?`
-- **`MealEvent`**: `id`, `name`, `targetDinnerMin`, `simulatedNowMin`, `mealItems[]`, `appliancesOverride?`
+- **`Appliance`**: `id`, `name`, `category?`, `supportedModes?`, `capacity`, `slotLabel`, `hasTemperature`, `tempTolerance`, `needsPreheat?`, `preheatBaselineTemp?`, `preheatBaselineMin?`, `preheatBufferMin?`, `cooldownBufferMin?`, `color`
+- **`MealStep`**: `id`, `title`, `dish`, `stepKind?`, `preheatDurationManual?`, `durationMin`, `applianceId` (specific ID, `category:<Name>`, or `''` unassigned), `applianceMode?`, `modePreference?`, `slotsRequired`, `temperature?`, `dependencies[]`, `readyBeforeIds[]`, `relativeDeps?`, `mustFinishByDinner`, `requiresTimer?`, `finishConstraint?`, `pinnedStartMin?`, `canPrepEarly?`, `earlyPrepMinBefore?`, `earlyPrepMaxBefore?`, `preservationNotes?`, plus live timer fields.
+- **`MealItem`**: `id`, `name`, `course`, `color?`, `servings?`, `portionMultiplier?`, `dietaryTags?`, `rawNotes`, `sourceUrl?`, `ingredients?`, `recipeInstructions?`, `convertedNotes`, `prepAheadNotes?`, `scalingReview?`, `finishConstraint`, `steps[]`, `aiProcessedAt?`, `manualChangeLog[]`, `libraryItemId?`
+- **`MealEvent`**: `id`, `name`, `date?`, `notes?`, `targetDinnerMin`, `simulatedNowMin`, `simTimeOverridden?`, `mealItems[]`, `appliancesOverride?`
 - **`ThymeLineWorkspace`**: `schemaVersion`, `syncVersion`, `activeEventId`, `events[]`, `mealLibrary[]`, `defaultAppliances[]`
 
 ---
 
-## 3. Deterministic Scheduling & Scaling (`src/scheduler.ts`, `src/recipeScaler.ts`)
+## 3. Deterministic Scheduling, Preheat Calibration & Scaling (`src/scheduler.ts`, `src/dishColors.ts`, `src/recipeScaler.ts`)
 
 All scheduling and cascading math runs **100% locally and deterministically** in `computeSchedule`:
 1. **Unified DAG & Cycle Detection**: Merges `dependencies` and `readyBeforeIds` with Kahn's topological sort.
-2. **Pass 1 — Backward Resource-Constrained Pass**: Anchors each step to its `finishConstraint` (`at_target`, `before_target`, `window`, `after_target`) or manual `pinnedStartMin`, resolves `category:<Name>` targets across matching appliances, populates `resolvedApplianceId`, and places tasks ALAP without exceeding `appliance.capacity`, `tempTolerance`, mode exclusivity, or sequential preheat/cooldown buffers (`5m` per `50°F` up, `5m` per `25°F` down, or per-appliance overrides).
-3. **Pass 2 — Forward Live-Cascade Pass**: Pins `done`, `running`, and `paused` steps, slips pending steps (including past-due `pinnedStartMin` overrides) forward to `nowMin` and delayed prerequisites, and schedules `pending` steps at the earliest conflict-free slot, steering `preferred`-mode steps toward mode-supporting appliances and attaching `transitionBefore`, `effectiveMode`, and `modeDecisionNote` metadata for UI rendering (including ready/overdue step tinting, Gantt pinch-to-zoom, collapsible Kitchen Mode dish filters, and a resizable Kitchen Mode / Timeline split divider).
-4. **Recipe Scaling (`src/recipeScaler.ts`)**: Deterministically scales `1X` ingredient quantities (integers, decimals, fractions, unicode fractions, and ranges) and servings labels.
+2. **Pass 1 — Backward Resource-Constrained Pass**: Anchors each step to its `finishConstraint` (`at_target`, `before_target`, `window`, `after_target`) or manual `pinnedStartMin`, resolves `category:<Name>` targets across matching appliances, populates `resolvedApplianceId`, and places tasks ALAP without exceeding `appliance.capacity`, `tempTolerance`, mode exclusivity, or sequential preheat/cooldown buffers.
+3. **Baseline Preheat Estimation (`estimatePreheatDurationMin`)**: Uses each appliance's `needsPreheat`, `preheatBaselineTemp` (default `400°F`), and `preheatBaselineMin` to linearly estimate cold preheats from `70°F` and mid-cook temperature jumps proportionally. Saving appliance baselines auto-recalculates pending auto-generated preheat steps while preserving manually edited durations (`preheatDurationManual`).
+4. **Pass 2 — Forward Live-Cascade & Early-Start Pull-Up Pass**: Pins `done`, `running`, and `paused` steps, slips pending steps (including past-due `pinnedStartMin` overrides) forward to `nowMin` and delayed prerequisites, and—when `pullUpEarlyDependents` is enabled (default `true` in `SettingsModal`)—automatically pulls dependent pending steps earlier (`pulledUpMin`) when a **cooking or preheat** prerequisite (not Counter/prep-only steps) finishes or starts ahead of schedule.
+5. **Primary Workspace UI (`App.tsx`, `DishBoard.tsx`, `EventManagerModal.tsx`, `GanttTimeline.tsx`)**: Left pane pairs a pinned, collapsible scrollable **Active Timers** drawer with a chronological **Vertical Timeline** (live countdowns inline, dish color accents/pills, `Early -Xm` / `+Xm` pills, collapsible Completed section, and `⋯` overflow menu for Sample/Clear). Right pane defaults to the horizontally and vertically scrollable **Dish Board** (sticky dish headers with progress/slip badges and synced step check-offs/timers/push callouts) with a segmented **`Dish Board` | `Gantt`** toggle to hide or reveal the Gantt chart on demand. Top bar includes the compact event selector, **Notes** badge button, and **Events** manager modal (create, edit details & notes, duplicate with options, delete).
+6. **Recipe Scaling (`src/recipeScaler.ts`)**: Deterministically scales `1X` ingredient quantities (integers, decimals, fractions, unicode fractions, and ranges) and servings labels.
 
 ---
 
@@ -38,7 +40,8 @@ All scheduling and cascading math runs **100% locally and deterministically** in
 
 - **Production Domain**: `https://thymeline.sariandjarrett.com` (hosted on Cloudflare Pages).
 - **Cloudflare Pages Function** (`GET`/`PUT /api/sync`): Backed by R2 bucket `app-thymeline` bound as `THYMELINE_BUCKET` (or optional KV namespace `THYMELINE_KV`), protected by the `SYNC_PASSCODE` secret under **Settings → Variables and Secrets** with optimistic `syncVersion` conflict detection and an unsynced-local-changes indicator (`lastSyncedAt`) on the header **Sync** button and in `SyncModal`.
-- **Unified Settings (`SettingsModal.tsx`, `src/notifications.ts`)**: Centralizes Gemini API key, sync passcode, audio/voice/browser-notification toggles, **Test Bell**, **Test Voice**, **Test Notification**, simulated clock, and SemVer version display (`__APP_VERSION__`).
+- **Unified Settings (`SettingsModal.tsx`, `src/notifications.ts`)**: Centralizes Gemini API key, sync passcode, audio/voice/browser-notification toggles, **Test Bell**, **Test Voice**, **Test Notification**, `pullUpEarlyDependents` scheduling toggle, simulated clock, and SemVer version display (`__APP_VERSION__`).
+- **Event Notes in Gemini (`src/gemini.ts`)**: Automatically injects active `MealEvent.notes` into Gemini schedule evaluation, optimization, generation, recovery advice, event scan, and dish-processing prompts.
 - **Gemini Skill Versioning (`src/gemini.ts`, `GeminiModal.tsx`)**: `GEMINI_SKILL_VERSION` versions the copyable Gemini Gem/Skill prompt (`buildGeminiSkillInstructions`) and is displayed in `GeminiModal.tsx`. Any schema/scheduling changes affecting the skill require updating the prompt, bumping `GEMINI_SKILL_VERSION`, and alerting the user.
 - `localStorage` (`thymeline_workspace_v1`, `thymeline_settings_v1`) caches everything locally for offline kitchen reliability.
 
@@ -53,16 +56,6 @@ All scheduling and cascading math runs **100% locally and deterministically** in
 
 ---
 
-## 6. Roadmap (Future Enhancements — Do Not Implement Until Explicitly Requested)
+## 6. Roadmap
 
-- **Better Event Management & Event Interface**:
-  - Improved view/browser for the list of events.
-  - Event-specific notes (add/edit/track notes per event, and pass them to Gemini during schedule evaluations).
-  - Ability to delete events.
-  - Ability to copy/duplicate events with an immediate prompt to rename the copy, choose whether to copy notes and other relevant fields, and optionally edit those fields before saving.
-- **Early-Start Pull-Up for Dependent Tasks**:
-  - Configure scheduling so dependent tasks automatically move up when prerequisite steps are started early.
-- **Hideable / Flyout / Popout Gantt Chart**:
-  - Deprioritize the Gantt chart as a primary view and make it collapsible/hideable, revealable as a flyout, or openable in a popout.
-- **Separate Active/Ready vs. Upcoming Columns**:
-  - Split **Active Timers / Activities / Ready Items** into a dedicated column separate from **Upcoming Tasks** so you can easily see what's happening right now alongside what's coming up.
+No active unstarted roadmap items at this time. (All previously tracked items—**Hideable Gantt Chart**, **Active Timers vs. Upcoming Split**, **Better Event Management & Event Notes**, and **Early-Start Pull-Up**—are complete; **Gantt Popout Window** was dropped after the optional right-pane toggle satisfied the goal.)

@@ -11,11 +11,52 @@ interface Interval {
   row: number;
 }
 
-export function getInitialPreheatDurationMin(targetTemp: number, appliance: Appliance): number {
-  if (appliance.preheatBufferMin !== undefined && appliance.preheatBufferMin > 0) {
-    return appliance.preheatBufferMin;
+export const AMBIENT_TEMP_F = 70;
+export const DEFAULT_PREHEAT_BASELINE_TEMP = 400;
+
+export function applianceNeedsPreheat(appliance: Appliance): boolean {
+  return appliance.needsPreheat ?? appliance.hasTemperature;
+}
+
+export function getAppliancePreheatBaseline(appliance: Appliance): {
+  baselineTemp: number;
+  baselineMin: number;
+} {
+  const baselineTemp = Math.max(
+    AMBIENT_TEMP_F + 25,
+    appliance.preheatBaselineTemp ?? DEFAULT_PREHEAT_BASELINE_TEMP
+  );
+  let baselineMin: number;
+  if (appliance.preheatBaselineMin !== undefined) {
+    baselineMin = appliance.preheatBaselineMin;
+  } else if (appliance.preheatBufferMin !== undefined) {
+    baselineMin = appliance.preheatBufferMin;
+  } else if ((appliance.category ?? appliance.name).toLowerCase().includes('air fryer')) {
+    baselineMin = 5;
+  } else {
+    baselineMin = 15;
   }
-  return Math.min(20, Math.max(10, Math.ceil(Math.max(0, targetTemp - 70) / 80) * 5));
+  return { baselineTemp, baselineMin: Math.max(0, baselineMin) };
+}
+
+export function estimatePreheatDurationMin(
+  fromTemp: number,
+  toTemp: number,
+  appliance: Appliance
+): number {
+  if (!applianceNeedsPreheat(appliance) || toTemp <= fromTemp) {
+    return 0;
+  }
+  const { baselineTemp, baselineMin } = getAppliancePreheatBaseline(appliance);
+  if (baselineMin <= 0) {
+    return 0;
+  }
+  const minsPerDeg = baselineMin / (baselineTemp - AMBIENT_TEMP_F);
+  return Math.max(1, Math.round((toTemp - fromTemp) * minsPerDeg));
+}
+
+export function getInitialPreheatDurationMin(targetTemp: number, appliance: Appliance): number {
+  return estimatePreheatDurationMin(AMBIENT_TEMP_F, targetTemp, appliance);
 }
 
 export function getRequiredTempTransition(
@@ -31,10 +72,10 @@ export function getRequiredTempTransition(
     return null;
   }
   if (diff > 0) {
-    const durationMin =
-      appliance.preheatBufferMin !== undefined && appliance.preheatBufferMin >= 0
-        ? appliance.preheatBufferMin
-        : Math.min(20, Math.max(5, Math.ceil(diff / 50) * 5));
+    if (!applianceNeedsPreheat(appliance)) {
+      return null;
+    }
+    const durationMin = estimatePreheatDurationMin(fromTemp, toTemp, appliance);
     return durationMin > 0 ? { type: 'preheat', durationMin } : null;
   }
   const absDiff = Math.abs(diff);
@@ -187,11 +228,26 @@ function getStepTargetEnd(step: MealStep, targetDinnerMin: number): { latestEnd:
   };
 }
 
+export function isCookingOrPreheatStep(
+  step: MealStep,
+  resolvedApp: Appliance | undefined
+): boolean {
+  if (step.stepKind === 'preheat') return true;
+  if (!resolvedApp) return false;
+  if (resolvedApp.id === 'counter') return false;
+  return (resolvedApp.category ?? '').trim().toLowerCase() !== 'counter';
+}
+
+export interface ComputeScheduleOptions {
+  pullUpEarlyDependents?: boolean;
+}
+
 export function computeSchedule(
   rawSteps: MealStep[],
   appliances: Appliance[],
   targetDinnerMin: number,
-  rawNowMin?: number
+  rawNowMin?: number,
+  options?: ComputeScheduleOptions
 ): ScheduleResult {
   const applianceMap = new Map<string, Appliance>();
   for (const app of appliances) {
@@ -638,6 +694,10 @@ export function computeSchedule(
     }
   }
 
+  // Track steps pulled earlier than their ideal Pass 1 start so chains cascade smoothly
+  const pulledUpIds = new Set<string>();
+  const pullUpEnabled = options?.pullUpEarlyDependents !== false;
+
   // Next, schedule all 'pending' steps in topological order
   for (const id of topoOrder) {
     const step = stepMap.get(id)!;
@@ -645,10 +705,28 @@ export function computeSchedule(
 
     const duration = Math.max(1, step.durationMin + (step.addedMin || 0));
 
+    let hasEarlyCookingPrereq = false;
+    if (pullUpEnabled && step.pinnedStartMin === undefined && !step.relativeDeps?.length) {
+      for (const pId of prereqs.get(id) ?? []) {
+        const pStep = stepMap.get(pId);
+        if (!pStep) continue;
+        const pApp = applianceMap.get(liveApp.get(pId) ?? '');
+        if (!isCookingOrPreheatStep(pStep, pApp)) continue;
+        const pIdealStart = idealStart.get(pId);
+        const pLiveEnd = liveEnd.get(pId);
+        if (pIdealStart === undefined || pLiveEnd === undefined) continue;
+        const pIdealEnd = pIdealStart + Math.max(1, pStep.durationMin + (pStep.addedMin || 0));
+        if ((pStep.status !== 'pending' || pulledUpIds.has(pId)) && pLiveEnd < pIdealEnd) {
+          hasEarlyCookingPrereq = true;
+          break;
+        }
+      }
+    }
+
     let earliest =
       step.pinnedStartMin !== undefined
         ? Math.max(step.pinnedStartMin, nowMin)
-        : step.relativeDeps?.length
+        : step.relativeDeps?.length || hasEarlyCookingPrereq
         ? nowMin
         : Math.max(idealStart.get(id)!, nowMin);
     for (const pId of prereqs.get(id) ?? []) {
@@ -685,6 +763,7 @@ export function computeSchedule(
       liveEnd.set(id, earliest + duration);
       liveRow.set(id, 0);
       liveApp.set(id, '');
+      if (earliest < idealStart.get(id)!) pulledUpIds.add(id);
       continue;
     }
 
@@ -782,6 +861,7 @@ export function computeSchedule(
     liveRow.set(id, chosen.row);
     liveApp.set(id, chosen.app.id);
     liveEffectiveMode.set(id, chosen.mode);
+    if (chosenStart < idealStart.get(id)!) pulledUpIds.add(id);
 
     if (normReqMode) {
       const chosenSupportsReq = applianceSupportsMode(chosen.app, normReqMode);
@@ -856,6 +936,7 @@ export function computeSchedule(
     }
     const slackMin = minDependentStart === Infinity ? 0 : Math.max(0, minDependentStart - endMin);
     const delayMin = Math.max(0, startMin - iStart);
+    const pulledUpMin = Math.max(0, iStart - startMin);
     const isCritical =
       slackMin === 0 &&
       (endMin >= projectedDinnerMin ||
@@ -907,6 +988,7 @@ export function computeSchedule(
       effectiveDependents: Array.from(allDependents.get(s.id) ?? []),
       isDelayed: delayMin > 0,
       delayMin,
+      pulledUpMin: pulledUpMin > 0 ? pulledUpMin : undefined,
       transitionBefore,
       effectiveMode: liveEffectiveMode.get(s.id) ?? s.applianceMode,
       modeDecisionNote: liveModeNote.get(s.id),

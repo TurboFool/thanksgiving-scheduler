@@ -35,6 +35,7 @@ import { formatDuration } from '../scheduler';
 import { scaleIngredients, scaleServingsLabel } from '../recipeScaler';
 import { cloneItemForEvent } from '../workspace';
 import { sendBrowserNotification } from '../notifications';
+import { DISH_COLOR_PALETTE, getDishColor } from '../dishColors';
 import { StepModal } from './StepModal';
 
 interface MealItemModalProps {
@@ -44,6 +45,7 @@ interface MealItemModalProps {
   appliances: Appliance[];
   otherItems: MealItem[];
   allEventSteps: MealStep[];
+  eventNotes?: string;
   apiKey: string;
   onOpenSettings: () => void;
   onSave: (item: MealItem) => void;
@@ -73,6 +75,7 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
   appliances,
   otherItems,
   allEventSteps,
+  eventNotes,
   apiKey,
   onOpenSettings,
   onSave,
@@ -87,6 +90,7 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
   const [loadedLibId, setLoadedLibId] = useState<string | undefined>(item?.libraryItemId);
   const [name, setName] = useState(item?.name ?? '');
   const [course, setCourse] = useState<DishCourse>(item?.course ?? 'Side');
+  const [color, setColor] = useState<string>(item?.color ?? '');
   const [servings, setServings] = useState(item?.servings ?? '');
   const [portionMultiplier, setPortionMultiplier] = useState<number>(item?.portionMultiplier ?? 1);
   const [dietaryText, setDietaryText] = useState((item?.dietaryTags ?? []).join(', '));
@@ -290,6 +294,7 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
       id: item?.id ?? `item-${Date.now()}`,
       name: name.trim() || 'Untitled Dish',
       course,
+      color: color || undefined,
       servings: servings.trim() || undefined,
       portionMultiplier,
       dietaryTags: tags.length > 0 ? tags : undefined,
@@ -381,7 +386,7 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
         { ...draft, rawNotes: combinedNotes },
         appliances,
         otherItems,
-        { aiGuidance, regenerateFresh }
+        { aiGuidance, regenerateFresh, eventNotes }
       );
       setConvertedNotes(result.convertedNotes);
       if (result.prepAheadNotes) setPrepAheadNotes(result.prepAheadNotes);
@@ -749,6 +754,42 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
                   onChange={(e) => setDietaryText(e.target.value)}
                   placeholder="e.g., GF, Vegetarian, Make-Ahead"
                 />
+              </div>
+
+              <div className="form-field full">
+                <label>Dish Accent Color (identifies steps in Timeline &amp; Dish Board)</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {DISH_COLOR_PALETTE.map((swatch) => {
+                    const effectiveColor =
+                      color || getDishColor({ id: item?.id ?? '', name: name || 'dish', color: undefined });
+                    const isSelected = color === swatch || (!color && effectiveColor === swatch);
+                    return (
+                      <button
+                        key={swatch}
+                        type="button"
+                        aria-label={`Select color ${swatch}`}
+                        onClick={() => setColor(swatch)}
+                        style={{
+                          width: 24,
+                          height: 24,
+                          borderRadius: '50%',
+                          background: swatch,
+                          border: isSelected ? '2px solid var(--ink-primary)' : '2px solid transparent',
+                          boxShadow: isSelected ? '0 0 0 2px var(--bg-surface) inset' : 'none',
+                          cursor: 'pointer',
+                        }}
+                      />
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className={`btn ${!color ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ padding: '3px 8px', fontSize: '0.72rem' }}
+                    onClick={() => setColor('')}
+                  >
+                    Auto
+                  </button>
+                </div>
               </div>
 
               <div className="form-field full">

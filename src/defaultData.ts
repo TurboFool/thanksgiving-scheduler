@@ -10,6 +10,9 @@ export const DEFAULT_APPLIANCES: Appliance[] = [
     slotLabel: 'rack',
     hasTemperature: true,
     tempTolerance: 25,
+    needsPreheat: true,
+    preheatBaselineTemp: 400,
+    preheatBaselineMin: 15,
     color: '#C2592B',
   },
   {
@@ -20,6 +23,7 @@ export const DEFAULT_APPLIANCES: Appliance[] = [
     slotLabel: 'burner',
     hasTemperature: false,
     tempTolerance: 0,
+    needsPreheat: false,
     color: '#B45309',
   },
   {
@@ -31,6 +35,9 @@ export const DEFAULT_APPLIANCES: Appliance[] = [
     slotLabel: 'basket',
     hasTemperature: true,
     tempTolerance: 15,
+    needsPreheat: true,
+    preheatBaselineTemp: 400,
+    preheatBaselineMin: 5,
     color: '#0F766E',
   },
   {
@@ -41,6 +48,7 @@ export const DEFAULT_APPLIANCES: Appliance[] = [
     slotLabel: 'plate',
     hasTemperature: false,
     tempTolerance: 0,
+    needsPreheat: false,
     color: '#6D28D9',
   },
   {
@@ -51,6 +59,7 @@ export const DEFAULT_APPLIANCES: Appliance[] = [
     slotLabel: 'spot',
     hasTemperature: false,
     tempTolerance: 0,
+    needsPreheat: false,
     color: '#4B5563',
   },
 ];

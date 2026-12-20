@@ -3,10 +3,17 @@ import { computeSchedule, formatTimeMin } from './scheduler';
 import { scaleIngredients } from './recipeScaler';
 import { stepsToMealItems } from './workspace';
 
+function formatEventNotesSection(eventNotes?: string): string {
+  const trimmed = eventNotes?.trim();
+  if (!trimmed) return '';
+  return `\nEVENT NOTES & CONSTRAINTS:\n${trimmed}\n`;
+}
+
 export function buildGeminiChatPrompt(
   appliances: Appliance[],
   menuText: string,
-  existingSteps?: MealStep[]
+  existingSteps?: MealStep[],
+  eventNotes?: string
 ): string {
   const appSummary = appliances
     .map(
@@ -37,7 +44,7 @@ export function buildGeminiChatPrompt(
 
 Available appliances:
 ${appSummary}
-${existingSummary}
+${existingSummary}${formatEventNotesSection(eventNotes)}
 ${isAdding ? 'New items / notes to add:' : 'Menu / Notes:'}
 ${menuText || '(Insert your Thanksgiving dishes, turkey weight, sides, and any special timing notes here)'}
 
@@ -575,9 +582,10 @@ export async function generateScheduleWithGemini(
   apiKey: string,
   menuText: string,
   appliances: Appliance[],
-  existingSteps?: MealStep[]
+  existingSteps?: MealStep[],
+  eventNotes?: string
 ): Promise<MealStep[]> {
-  const prompt = buildGeminiChatPrompt(appliances, menuText, existingSteps);
+  const prompt = buildGeminiChatPrompt(appliances, menuText, existingSteps, eventNotes);
   const text = await callGeminiWithFallback(apiKey, {
     contents: [{ parts: [{ text: prompt }] }],
     generationConfig: {
@@ -593,7 +601,8 @@ export async function getRecoveryAdviceWithGemini(
   steps: ScheduledStep[],
   appliances: Appliance[],
   targetDinnerMin: number,
-  projectedDinnerMin: number
+  projectedDinnerMin: number,
+  eventNotes?: string
 ): Promise<string> {
   const delta = projectedDinnerMin - targetDinnerMin;
   const appMap = new Map(appliances.map((a) => [a.id, a]));
@@ -617,7 +626,7 @@ export async function getRecoveryAdviceWithGemini(
   )}, but our current projected finish time is ${formatTimeMin(projectedDinnerMin)} (${
     delta > 0 ? `+${delta} minutes behind schedule` : 'on time'
   }).
-
+${formatEventNotesSection(eventNotes)}
 Appliances available:
 ${appLines}
 
@@ -643,7 +652,7 @@ export async function processMealItemWithGemini(
   item: MealItem,
   appliances: Appliance[],
   otherItems: MealItem[] = [],
-  options?: { aiGuidance?: string; regenerateFresh?: boolean }
+  options?: { aiGuidance?: string; regenerateFresh?: boolean; eventNotes?: string }
 ): Promise<ProcessedMealItemResult> {
   const appSummary = appliances
     .map(
@@ -721,7 +730,7 @@ Dish Name: ${item.name}
 Course: ${item.course}
 ${item.servings ? `Servings: ${item.servings}\n` : ''}${
     item.sourceUrl ? `Source URL: ${item.sourceUrl}\n` : ''
-  }
+  }${formatEventNotesSection(options?.eventNotes)}
 Primary Raw Notes & Recipe Instructions:
 ${item.rawNotes || '(No raw notes provided yet — infer standard steps from the dish name)'}
 ${!regenerateFresh && item.convertedNotes ? `\nPrevious Converted Notes:\n${item.convertedNotes}\n` : ''}${currentStepsText}${manualLogText}
@@ -813,7 +822,8 @@ export async function reEvaluateEventWithGemini(
   apiKey: string,
   items: MealItem[],
   appliances: Appliance[],
-  targetDinnerMin: number
+  targetDinnerMin: number,
+  eventNotes?: string
 ): Promise<string> {
   const appSummary = appliances
     .map((a) => `- ${a.name} (${a.capacity} ${a.slotLabel}s${a.hasTemperature ? `, ±${a.tempTolerance}°F` : ''})`)
@@ -838,7 +848,7 @@ export async function reEvaluateEventWithGemini(
     .join('\n');
 
   const prompt = `We are planning a family/holiday meal targeting ${formatTimeMin(targetDinnerMin)}.
-Appliances:
+${formatEventNotesSection(eventNotes)}Appliances:
 ${appSummary}
 
 Meal Items & Steps:
@@ -1170,7 +1180,8 @@ export async function evaluateAndAdjustScheduleWithGemini(
   scheduledSteps: ScheduledStep[],
   appliances: Appliance[],
   targetDinnerMin: number,
-  projectedDinnerMin: number
+  projectedDinnerMin: number,
+  eventNotes?: string
 ): Promise<ScheduleEvaluationResult> {
   const appSummary = appliances
     .map(
@@ -1227,7 +1238,7 @@ export async function evaluateAndAdjustScheduleWithGemini(
   const systemContext = `You are ThymeLine's interactive culinary schedule optimizer.
 Target Serve Time: ${formatTimeMin(targetDinnerMin)}
 Current Projected Finish: ${formatTimeMin(projectedDinnerMin)}
-
+${formatEventNotesSection(eventNotes)}
 Available Appliances:
 ${appSummary}
 
@@ -1453,7 +1464,8 @@ export async function evaluateAndVerifyScheduleWithGemini(
   appliances: Appliance[],
   targetDinnerMin: number,
   nowMin?: number,
-  onProgress?: (statusText: string) => void
+  onProgress?: (statusText: string) => void,
+  eventNotes?: string
 ): Promise<ScheduleEvaluationResult> {
   let workingSteps = baseSteps.map((s) => ({ ...s }));
   const mergedUpdates = new Map<string, ScheduleAdjustmentProposal>();
@@ -1479,7 +1491,8 @@ export async function evaluateAndVerifyScheduleWithGemini(
       latestSim.steps,
       appliances,
       targetDinnerMin,
-      latestSim.projectedDinnerMin
+      latestSim.projectedDinnerMin,
+      eventNotes
     );
 
     latestReply = res.reply;

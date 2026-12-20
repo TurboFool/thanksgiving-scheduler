@@ -1,32 +1,28 @@
-# React + TypeScript + Vite
+# ThymeLine — Family & Holiday Meal Scheduler
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+**ThymeLine** is an offline-capable, browser-based meal command center for coordinating multi-dish dinners with limited ovens, burners, temperatures, and live cascading timers.
 
-Currently, two official plugins are available:
+For full architecture and scheduling math, see [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md). Release history is tracked in [CHANGELOG.md](./CHANGELOG.md).
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Key Features
 
-## React Compiler
+- **Vertical Timeline & Collapsible Active Timers**: A clean chronological timeline with live countdowns inline, pinned expandable/collapsible scrollable active timers, color-coded dish pills, and a collapsible Completed section.
+- **Scrollable Dish Board & Optional Gantt View**: Side-by-side vertically scrollable dish columns with sticky headers (progress bars, target finish windows, slip badges) synced live with the Vertical Timeline. Switch to the **Gantt** view anytime via the header toggle.
+- **Deterministic Resource-Constrained Scheduler**: Respects appliance slot capacities, shared chamber temperatures, operating modes, manual pins, and sequential preheat/cooldown buffers—plus automatic **early-start pull-up** when cooking or preheat steps finish early (toggleable in Settings).
+- **Per-Appliance Preheat Calibration**: Configure `Needs Preheat` and a baseline (default `400°F` taking `X` minutes) per appliance to linearly estimate cold preheats and mid-cook temperature jumps, with permanent kitchen defaults and automatic recalculation of auto-generated preheat steps.
+- **Multi-Event Manager & Event Notes**: Browse, create, edit details/notes, duplicate (with selectable dishes/notes/appliance overrides), and delete meal events. Event notes are automatically passed into Gemini schedule evaluations and dish processing.
+- **Meal Library, Recipe Scaling & Printable Plan**: Reuse saved dishes across events, deterministically scale ingredient quantities, and print or pop out clean chronological or per-dish plans.
+- **Offline Audio, Voice & Cloud Sync**: Browser-native Web Audio alarms, Web Speech announcements, desktop notifications, `localStorage` persistence, and optional Cloudflare R2/KV sync (`functions/api/sync.ts`).
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Local Development
 
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev      # Start local Vite dev server
+npm run build    # Type-check (tsc -b) and build production bundle
+npm run lint     # Run oxlint
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Production & Cloud Sync
+
+Hosted at `https://thymeline.sariandjarrett.com` on Cloudflare Pages. Optional multi-device sync uses `GET`/`PUT /api/sync` backed by the `THYMELINE_BUCKET` R2 binding (or `THYMELINE_KV`) and secured by the `SYNC_PASSCODE` environment secret.

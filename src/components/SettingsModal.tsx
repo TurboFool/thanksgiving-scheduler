@@ -48,6 +48,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [browserNotificationsEnabled, setBrowserNotificationsEnabled] = useState(
     settings.browserNotificationsEnabled !== false
   );
+  const [pullUpEarlyDependents, setPullUpEarlyDependents] = useState(
+    settings.pullUpEarlyDependents !== false
+  );
   const [notifPermission, setNotifPermission] = useState(getNotificationPermission());
   const [useSimulatedClock, setUseSimulatedClock] = useState(settings.useSimulatedClock);
   const [simMin, setSimMin] = useState(simulatedNowMin);
@@ -65,6 +68,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         voiceEnabled,
         warningAt5Min,
         browserNotificationsEnabled,
+        pullUpEarlyDependents,
         useSimulatedClock,
         simulatedNowMin: simMin,
       },
@@ -299,6 +303,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
               )}
+
+              <label className="dep-check-item" style={{ marginTop: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={pullUpEarlyDependents}
+                  onChange={(e) => setPullUpEarlyDependents(e.target.checked)}
+                />
+                <span>
+                  Auto pull-up dependent steps when cooking/preheat finishes early
+                </span>
+              </label>
+              <p style={{ margin: 0, fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
+                Counter/prep-only steps finished early won&apos;t pull hot cooking steps forward. Manual pinned times are always respected.
+              </p>
             </div>
           </div>
 

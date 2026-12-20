@@ -5,6 +5,43 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.18.0] — 2026-12-19
+
+### Added
+- **Event Manager Modal & Event-Specific Notes (`EventManagerModal.tsx`, `App.tsx`, `types.ts`, `index.css`)**:
+  - Replaced all browser `window.prompt` / `window.confirm` dialogs with a full **Event Manager** modal (accessible from the **Events** button in the top bar) featuring card previews, **Create**, **Edit Details & Notes** (`name`, `date`, `targetDinnerMin`, `notes`), **Duplicate** with customizable copy options (**Dishes & Steps** deep-cloned with fresh pending timers & remapped dependencies, editable **Event Notes**, and **Appliance Overrides**), switching to the duplicate on save, and inline-confirmed **Delete**.
+  - Added a top-bar **Notes** icon button with an amber indicator dot when the active event has notes (opens that event's notes directly).
+- **Event Notes in Gemini Prompts (`src/gemini.ts`, `GeminiModal.tsx`, `MealItemModal.tsx`, `App.tsx`)**:
+  - Automatically injects `MealEvent.notes` into Gemini schedule evaluation, optimization, generation, recovery advice, re-evaluation scans, and dish-processing prompts.
+- **Early-Start Pull-Up for Cooking & Preheat Prerequisites (`src/scheduler.ts`, `SettingsModal.tsx`, `DishBoard.tsx`, `App.tsx`, `index.css`)**:
+  - Automatically pulls dependent pending steps earlier when a **cooking or preheat** prerequisite (not Counter/prep-only steps) starts or finishes ahead of its ideal schedule, cascading through downstream chains while respecting appliance conflicts and manual `pinnedStartMin`.
+  - Added a global **Auto pull-up dependent steps** toggle in `SettingsModal` (default `true`) and an `Early -Xm` badge in both the **Vertical Timeline** and **Dish Board**.
+
+### Changed
+- **Documentation Refresh (`GEMINI.md`, `README.md`, `PROJECT_OVERVIEW.md`)**:
+  - Updated `GEMINI.md` to ThymeLine branding, current `localStorage` keys, and the accurate `src/` & `src/components/` file tree.
+  - Replaced the stock Vite `README.md` with a ThymeLine project guide.
+  - Cleared completed items and removed **Gantt Popout Window** from `PROJECT_OVERVIEW.md`'s roadmap (satisfied by the optional right-pane toggle).
+
+---
+
+## [2.17.0] — 2026-12-19
+
+### Added
+- **Simplified Vertical Timeline & Collapsible Active Timers (`App.tsx`, `index.css`)**:
+  - Replaced the stacked Kitchen Mode sections with a pinned, expandable/collapsible scrollable **Active Timers** drawer at the top of the left pane (auto-expands when a timer starts, displays ringing/overtime indicator) above a chronological **Vertical Timeline** showing Ready, Active (with live countdowns & controls inline), and Upcoming steps in time order, plus a collapsible **Completed** section at the bottom.
+  - Removed the redundant "Dishes" pill bar from the left pane and moved **Load Sample Menu** and **Clear All Dishes** into a clean `⋯` overflow menu in the header.
+- **Scrollable Dish Board & Optional Gantt View (`DishBoard.tsx`, `App.tsx`, `index.css`)**:
+  - Added a horizontally and vertically scrollable **Dish Board** as the default right-pane view: each dish has a sticky header (color stripe, dish name, course chip, target finish window, progress bar, overall slip badge if delayed, plus **Focus**, **+ Step**, and **Edit** buttons) and cascading step cards with synced check-off circles, synced live countdowns, and dependency/push callouts (`Pushed +Xm`, `Waiting on: ...`, preheat/cooldown gaps).
+  - Hidden the Gantt chart by default behind a segmented **`Dish Board` | `Gantt`** toggle in the right pane header.
+- **Dish Accent Colors (`src/dishColors.ts`, `MealItemModal.tsx`, `types.ts`)**:
+  - Auto-assigns a distinct color per dish (editable via swatches in `MealItemModal`, persisted as `MealItem.color`), shown as a left accent bar and prominent dish pill on every timer, timeline card, and Dish Board column with cross-view hover/filter highlighting.
+- **Per-Appliance Baseline Preheat Calibration (`scheduler.ts`, `ApplianceModal.tsx`, `App.tsx`, `defaultData.ts`, `types.ts`)**:
+  - Added `needsPreheat`, `preheatBaselineTemp` (default `400°F`), and `preheatBaselineMin` (`15m` oven, `5m` air fryer) on `Appliance`, linear preheat estimation from `70°F` ambient (and proportional mid-cook temp jumps), live cold-preheat estimate previews (`300°F`, `350°F`, `400°F`, `450°F`), and a **Save as permanent kitchen defaults** checkbox.
+  - Saving updated appliance baselines automatically recalculates pending auto-generated preheat steps while preserving manually edited durations (`preheatDurationManual`).
+
+---
+
 ## [2.16.2] — 2026-11-25
 
 ### Fixed

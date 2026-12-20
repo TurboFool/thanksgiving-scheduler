@@ -1,6 +1,6 @@
-# GEMINI.md — Project Rules & Standards for HarvestLine
+# GEMINI.md — Project Rules & Standards for ThymeLine
 
-This file defines mandatory rules, coding standards, and repository workflows for any AI coding agent working on **HarvestLine** (`thanksgiving-scheduler`).
+This file defines mandatory rules, coding standards, and repository workflows for any AI coding agent working on **ThymeLine** (`thanksgiving-scheduler`, formerly HarvestLine).
 
 For full project context, intent, and architecture, read [PROJECT_OVERVIEW.md](./PROJECT_OVERVIEW.md) first.
 
@@ -24,7 +24,8 @@ For full project context, intent, and architecture, read [PROJECT_OVERVIEW.md](.
 - **Styling**: Vanilla CSS with CSS custom properties in `src/index.css` (do **not** introduce TailwindCSS or CSS-in-JS libraries unless explicitly requested).
 - **Icons**: `lucide-react`
 - **Audio & Speech**: Browser-native Web Audio API (`AudioContext`) and Web Speech API (`speechSynthesis`) — zero external audio asset dependencies so the app works offline.
-- **Persistence**: Browser `localStorage` (`harvestline_state_v1`) + JSON import/export.
+- **Notifications**: Browser `Notification` API (`src/notifications.ts`).
+- **Persistence**: Browser `localStorage` (`thymeline_workspace_v1`, `thymeline_settings_v1`) + JSON import/export + optional Cloudflare R2/KV sync (`functions/api/sync.ts`).
 
 ---
 
@@ -32,25 +33,40 @@ For full project context, intent, and architecture, read [PROJECT_OVERVIEW.md](.
 
 ```text
 thanksgiving-scheduler/
-├── GEMINI.md                  # Agent rules, git check-in protocol & coding standards
-├── PROJECT_OVERVIEW.md        # Full project intent, architecture & scheduler math
-├── README.md                  # Quick start & local run instructions
-├── index.html                 # Entry HTML + Google Fonts (Fraunces, Inter, JetBrains Mono)
+├── GEMINI.md                   # Agent rules, git check-in protocol & coding standards
+├── PROJECT_OVERVIEW.md         # Full project intent, architecture & scheduler math
+├── CHANGELOG.md                # Release history (SemVer)
+├── README.md                   # Quick start & local run instructions
+├── index.html                  # Entry HTML + Google Fonts (Fraunces, Inter, JetBrains Mono)
+├── functions/
+│   └── api/sync.ts             # Cloudflare Pages Function for R2/KV workspace sync
 └── src/
-    ├── main.tsx               # React root mount
-    ├── index.css              # Design tokens, split-view layout, Gantt & modal styles
-    ├── App.tsx                # Top-level state, 1s timer/alarm loop, undo stack, split view
-    ├── types.ts               # Core TypeScript interfaces (Appliance, MealStep, ScheduledStep, etc.)
-    ├── scheduler.ts           # Deterministic backward/forward resource-constrained scheduler
-    ├── defaultData.ts         # Default kitchen appliances & sample Thanksgiving menu
-    ├── audio.ts               # Web Audio API alarm synthesizer & SpeechSynthesis helper
-    ├── notifications.ts       # Browser Notification API helper & permission management
-    ├── gemini.ts              # Gemini prompt builder, JSON importer & optional API client
+    ├── main.tsx                # React root mount
+    ├── index.css               # Design tokens, split-view layout, Timeline, Dish Board & modal styles
+    ├── App.tsx                 # Top-level state, 1s timer/alarm loop, undo stack, split view
+    ├── types.ts                # Core TypeScript interfaces (Appliance, MealItem, MealEvent, etc.)
+    ├── scheduler.ts            # Deterministic backward/forward scheduler, preheat estimation & pull-up
+    ├── dishColors.ts           # Dish accent color palette and deterministic color lookup
+    ├── defaultData.ts          # Default kitchen appliances (with preheat baselines) & sample menu
+    ├── workspace.ts            # Multi-event workspace persistence & migration helpers
+    ├── recipeScaler.ts         # Deterministic ingredient & servings scaler
+    ├── planFormatter.ts        # Clean chronological / per-dish text plan formatter
+    ├── audio.ts                # Web Audio API alarm synthesizer & SpeechSynthesis helper
+    ├── notifications.ts        # Browser Notification API helper & permission management
+    ├── sync.ts                 # Cloudflare R2/KV sync API client
+    ├── gemini.ts               # Gemini prompt builder, skill instructions, JSON importer & API client
     └── components/
-        ├── GanttTimeline.tsx  # Appliance-lane Gantt chart, SVG dependency arrows, NOW playhead
-        ├── StepModal.tsx      # Add/edit/duplicate/delete cooking step modal
-        ├── ApplianceModal.tsx # Configure appliances, slot capacities & temp tolerances
-        └── GeminiModal.tsx    # Prompt copy/paste JSON import, Gemini API tools & JSON export
+        ├── DishBoard.tsx       # Default right-pane scrollable dish columns with synced timers/check-offs
+        ├── GanttTimeline.tsx   # Optional appliance-lane Gantt chart, SVG dependency arrows, NOW playhead
+        ├── EventManagerModal.tsx # Browse, create, edit details/notes, duplicate & delete events
+        ├── StepModal.tsx       # Add/edit/duplicate/delete cooking step modal
+        ├── MealItemModal.tsx   # Add/edit dish, notes, color swatch, scaling & Gemini processing
+        ├── MealLibraryModal.tsx # Browse & import reusable dishes across events
+        ├── ApplianceModal.tsx  # Configure appliances, capacities, modes & preheat baselines
+        ├── GeminiModal.tsx     # Prompt copy/paste JSON import, Gemini API evaluator & JSON export
+        ├── SyncModal.tsx       # Push/pull cloud backup & unsynced changes indicator
+        ├── SettingsModal.tsx   # Credentials, audio/voice/notification tests, pull-up toggle & clock mode
+        └── PrintPlanModal.tsx  # View, copy, pop out, or print clean text meal plans
 ```
 
 ### Placement Rules
@@ -67,14 +83,15 @@ thanksgiving-scheduler/
   - Remove unused imports and variables (`noUnusedLocals` is enforced by `tsc -b`).
 - **React**:
   - Functional components and hooks only.
-  - Derive computed schedule state via `useMemo` from `(steps, appliances, targetDinnerMin, nowMin)` rather than duplicating derived timing fields in state.
+  - Derive computed schedule state via `useMemo` from `(steps, appliances, targetDinnerMin, nowMin, options)` rather than duplicating derived timing fields in state.
+  - Keep state updater callbacks (`setState((prev) => ...)`) pure without side effects used after the call.
   - Push a snapshot via `pushUndo(label)` before any user-initiated mutation (starting/extending/completing/editing/deleting steps, changing dinner time, updating appliances, or importing).
 - **UI & CSS**:
   - Use `tabular-nums` (`.mono`) on all timers, durations, and timestamps to prevent layout jitter.
   - Any modal containing a `<form>` must keep `.modal-header` and `.modal-footer` pinned (`flex-shrink: 0`) while `.modal-body` scrolls (`flex: 1; min-height: 0; overflow-y: auto;`).
 - **Comments & Docs**:
   - Preserve existing docstrings and comments unrelated to your changes.
-  - **Mandatory Rule**: Keep project documentation (`PROJECT_OVERVIEW.md`, `CHANGELOG.md`, and `GEMINI.md` when workflows or standards change) up to date **as work is done** whenever data models, scheduling behavior, UI capabilities, or Gemini integrations change.
+  - **Mandatory Rule**: Keep project documentation (`PROJECT_OVERVIEW.md`, `CHANGELOG.md`, `README.md`, and `GEMINI.md` when workflows or standards change) up to date **as work is done** whenever data models, scheduling behavior, UI capabilities, or Gemini integrations change.
 
 ---
 
@@ -102,4 +119,5 @@ Before reporting work complete or pushing to `origin`:
 3. If you modified UI or scheduling logic, verify in the running dev server (`npm run dev`) that:
    - Modals scroll properly on smaller viewports and do not accidentally dismiss on backdrop click.
    - Extending a running timer (`+5m` / `+10m`) or letting it hit `00:00` cascades downstream steps and updates the projected dinner delta.
-   - Test Bell and Test Voice in Settings produce audio/speech without console errors.
+   - Active timers, check-offs, and dish colors stay synced across Active Timers, Vertical Timeline, and Dish Board.
+   - Test Bell, Test Voice, and Test Notification in Settings work without console errors.

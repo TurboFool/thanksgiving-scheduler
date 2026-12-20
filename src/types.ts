@@ -15,8 +15,14 @@ export interface Appliance {
   hasTemperature: boolean;
   /** Max °F difference allowed between simultaneous items */
   tempTolerance: number;
-  /** Optional fixed preheat buffer (min) when temp increases > tolerance (default: dynamic 5m/50°F, 5–20m) */
+  /** Optional fixed preheat buffer (min) when temp increases > tolerance (legacy fallback for preheatBaselineMin) */
   preheatBufferMin?: number;
+  /** Whether this appliance requires preheating (defaults to hasTemperature when undefined) */
+  needsPreheat?: boolean;
+  /** Baseline temperature (°F) used to estimate preheat time from 70°F (default 400°F) */
+  preheatBaselineTemp?: number;
+  /** Minutes required to preheat from 70°F to preheatBaselineTemp */
+  preheatBaselineMin?: number;
   /** Optional fixed cooldown buffer (min) when temp decreases > tolerance (default: dynamic 5m/25°F, 5–30m) */
   cooldownBufferMin?: number;
   /** Accent hex color for timeline lane */
@@ -37,6 +43,8 @@ export interface MealStep {
   dish: string;
   /** Optional step category: 'preheat' for standalone appliance preheat steps */
   stepKind?: 'cooking' | 'preheat';
+  /** True when user manually adjusted duration on a preheat step (prevents auto-recalibration) */
+  preheatDurationManual?: boolean;
   /** Planned duration in minutes */
   durationMin: number;
   /** Appliance ID */
@@ -123,6 +131,8 @@ export interface MealItem {
   id: string;
   name: string;
   course: DishCourse;
+  /** Optional hex accent color for visual identification across timeline & Dish Board */
+  color?: string;
   servings?: string;
   portionMultiplier?: number;
   dietaryTags?: string[];
@@ -145,6 +155,8 @@ export interface MealEvent {
   id: string;
   name: string;
   date?: string;
+  /** Optional freeform notes for dietary needs, guest count, kitchen constraints, or reminders */
+  notes?: string;
   targetDinnerMin: number;
   simulatedNowMin: number;
   /** When true, Planning Mode uses simulatedNowMin instead of auto-following suggestedStartMin */
@@ -193,6 +205,8 @@ export interface ScheduledStep extends MealStep {
   isDelayed: boolean;
   /** Minutes delayed relative to ideal plan */
   delayMin: number;
+  /** Minutes pulled earlier than ideal back-scheduled start due to an early cooking/preheat prerequisite */
+  pulledUpMin?: number;
   /** Required preheat or cooldown transition immediately before this step on the same appliance */
   transitionBefore?: TempTransition;
   /** Actual operating mode resolved by the scheduler (may differ from applianceMode on fallback) */
@@ -223,6 +237,8 @@ export interface AppSettings {
   voiceEnabled: boolean;
   warningAt5Min: boolean;
   browserNotificationsEnabled?: boolean;
+  /** Automatically pull dependent steps earlier when a cooking/preheat prerequisite starts/finishes early (default true) */
+  pullUpEarlyDependents?: boolean;
   useSimulatedClock: boolean;
   simulatedNowMin: number;
   geminiApiKey: string;

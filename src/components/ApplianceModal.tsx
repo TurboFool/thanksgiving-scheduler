@@ -1,20 +1,35 @@
 import React, { useState } from 'react';
-import { X, Plus, Trash2, GripVertical } from 'lucide-react';
+import { X, Plus, Trash2, GripVertical, Flame } from 'lucide-react';
 import type { Appliance } from '../types';
+import {
+  AMBIENT_TEMP_F,
+  applianceNeedsPreheat,
+  DEFAULT_PREHEAT_BASELINE_TEMP,
+  estimatePreheatDurationMin,
+  getAppliancePreheatBaseline,
+} from '../scheduler';
 
 interface ApplianceModalProps {
   appliances: Appliance[];
-  onSave: (appliances: Appliance[]) => void;
+  isEventOverride?: boolean;
+  onSave: (appliances: Appliance[], saveAsDefault: boolean) => void;
   onClose: () => void;
 }
 
 const COLORS = ['#C2592B', '#B45309', '#0F766E', '#6D28D9', '#2F7A53', '#1D4ED8', '#4B5563'];
+const PREVIEW_TEMPS = [300, 350, 400, 450];
 
-export const ApplianceModal: React.FC<ApplianceModalProps> = ({ appliances, onSave, onClose }) => {
+export const ApplianceModal: React.FC<ApplianceModalProps> = ({
+  appliances,
+  isEventOverride = false,
+  onSave,
+  onClose,
+}) => {
   const [list, setList] = useState<Appliance[]>(appliances.map((a) => ({ ...a })));
   const [modesText, setModesText] = useState<Record<string, string>>(() =>
     Object.fromEntries(list.map((a) => [a.id, (a.supportedModes ?? []).join(', ')]))
   );
+  const [saveAsDefault, setSaveAsDefault] = useState<boolean>(!isEventOverride);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
 
@@ -69,12 +84,20 @@ export const ApplianceModal: React.FC<ApplianceModalProps> = ({ appliances, onSa
         .split(',')
         .map((m) => m.trim())
         .filter(Boolean);
+      const needsPreheat = applianceNeedsPreheat(a);
+      const baselineTemp = needsPreheat
+        ? Math.max(AMBIENT_TEMP_F + 25, a.preheatBaselineTemp ?? DEFAULT_PREHEAT_BASELINE_TEMP)
+        : a.preheatBaselineTemp;
+      const baselineMin = needsPreheat ? getAppliancePreheatBaseline(a).baselineMin : a.preheatBaselineMin;
       return {
         ...a,
+        needsPreheat,
+        preheatBaselineTemp: baselineTemp,
+        preheatBaselineMin: baselineMin,
         supportedModes: modes.length > 0 ? modes : undefined,
       };
     });
-    onSave(normalized);
+    onSave(normalized, saveAsDefault);
   };
 
   return (
@@ -181,110 +204,192 @@ export const ApplianceModal: React.FC<ApplianceModalProps> = ({ appliances, onSa
                   <Trash2 size={15} />
                 </button>
 
-                <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-                  <label className="dep-check-item">
-                    <input
-                      type="checkbox"
-                      checked={app.hasTemperature}
-                      onChange={(e) => updateItem(idx, { hasTemperature: e.target.checked })}
-                    />
-                    Shared Temperature Constraint
-                  </label>
-                  {app.hasTemperature && (
-                    <>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem' }}>
-                        <span>Tolerance (±°F):</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step={5}
-                          value={app.tempTolerance}
-                          onChange={(e) =>
-                            updateItem(idx, { tempTolerance: Math.max(0, Number(e.target.value)) })
-                          }
-                          style={{
-                            width: 60,
-                            padding: '4px 6px',
-                            borderRadius: 6,
-                            border: '1px solid var(--border-strong)',
-                          }}
-                        />
-                      </div>
-                      <div
-                        style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem' }}
-                        title="Optional fixed preheat minutes when temperature increases beyond tolerance (blank = auto 5m per 50°F, 5–20m)"
-                      >
-                        <span style={{ color: 'var(--ink-secondary)' }}>Preheat (m):</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={60}
-                          step={5}
-                          value={app.preheatBufferMin ?? ''}
-                          placeholder="Auto"
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            updateItem(idx, {
-                              preheatBufferMin: raw === '' ? undefined : Math.max(0, Number(raw)),
-                            });
-                          }}
-                          style={{
-                            width: 58,
-                            padding: '4px 6px',
-                            borderRadius: 6,
-                            border: '1px solid var(--border-strong)',
-                          }}
-                        />
-                      </div>
-                      <div
-                        style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem' }}
-                        title="Optional fixed cooldown minutes when temperature decreases beyond tolerance (blank = auto 5m per 25°F, 5–30m)"
-                      >
-                        <span style={{ color: 'var(--ink-secondary)' }}>Cooldown (m):</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={90}
-                          step={5}
-                          value={app.cooldownBufferMin ?? ''}
-                          placeholder="Auto"
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            updateItem(idx, {
-                              cooldownBufferMin: raw === '' ? undefined : Math.max(0, Number(raw)),
-                            });
-                          }}
-                          style={{
-                            width: 58,
-                            padding: '4px 6px',
-                            borderRadius: 6,
-                            border: '1px solid var(--border-strong)',
-                          }}
-                        />
-                      </div>
-                    </>
-                  )}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 210, fontSize: '0.8rem' }}>
-                    <span style={{ whiteSpace: 'nowrap', color: 'var(--ink-secondary)' }}>Modes:</span>
-                    <input
-                      type="text"
-                      value={modesText[app.id] ?? (app.supportedModes ?? []).join(', ')}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setModesText((prev) => ({ ...prev, [app.id]: val }));
-                      }}
-                      placeholder="e.g., Bake, Convection, Air Fryer"
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        padding: '4px 8px',
-                        borderRadius: 6,
-                        border: '1px solid var(--border-strong)',
-                        fontSize: '0.78rem',
-                      }}
-                    />
+                <div style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+                    <label className="dep-check-item">
+                      <input
+                        type="checkbox"
+                        checked={app.hasTemperature}
+                        onChange={(e) => updateItem(idx, { hasTemperature: e.target.checked })}
+                      />
+                      Shared Temperature Constraint
+                    </label>
+                    <label className="dep-check-item">
+                      <input
+                        type="checkbox"
+                        checked={applianceNeedsPreheat(app)}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          updateItem(idx, {
+                            needsPreheat: checked,
+                            preheatBaselineTemp:
+                              app.preheatBaselineTemp ?? DEFAULT_PREHEAT_BASELINE_TEMP,
+                            preheatBaselineMin:
+                              app.preheatBaselineMin ?? getAppliancePreheatBaseline(app).baselineMin,
+                          });
+                        }}
+                      />
+                      <Flame size={13} color="var(--accent-brass)" />
+                      Needs Preheat
+                    </label>
+                    {app.hasTemperature && (
+                      <>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem' }}>
+                          <span>Tolerance (±°F):</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={app.tempTolerance}
+                            onChange={(e) =>
+                              updateItem(idx, { tempTolerance: Math.max(0, Number(e.target.value)) })
+                            }
+                            style={{
+                              width: 58,
+                              padding: '4px 6px',
+                              borderRadius: 6,
+                              border: '1px solid var(--border-strong)',
+                            }}
+                          />
+                        </div>
+                        <div
+                          style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem' }}
+                          title="Optional fixed cooldown minutes when temperature decreases beyond tolerance (blank = auto 5m per 25°F, 5–30m)"
+                        >
+                          <span style={{ color: 'var(--ink-secondary)' }}>Cooldown (m):</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={90}
+                            step={5}
+                            value={app.cooldownBufferMin ?? ''}
+                            placeholder="Auto"
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              updateItem(idx, {
+                                cooldownBufferMin: raw === '' ? undefined : Math.max(0, Number(raw)),
+                              });
+                            }}
+                            style={{
+                              width: 58,
+                              padding: '4px 6px',
+                              borderRadius: 6,
+                              border: '1px solid var(--border-strong)',
+                            }}
+                          />
+                        </div>
+                      </>
+                    )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 200, fontSize: '0.8rem' }}>
+                      <span style={{ whiteSpace: 'nowrap', color: 'var(--ink-secondary)' }}>Modes:</span>
+                      <input
+                        type="text"
+                        value={modesText[app.id] ?? (app.supportedModes ?? []).join(', ')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setModesText((prev) => ({ ...prev, [app.id]: val }));
+                        }}
+                        placeholder="e.g., Bake, Convection, Air Fryer"
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          padding: '4px 8px',
+                          borderRadius: 6,
+                          border: '1px solid var(--border-strong)',
+                          fontSize: '0.78rem',
+                        }}
+                      />
+                    </div>
                   </div>
+
+                  {applianceNeedsPreheat(app) && (() => {
+                    const baseline = getAppliancePreheatBaseline(app);
+                    return (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          flexWrap: 'wrap',
+                          padding: '7px 10px',
+                          borderRadius: 'var(--radius-sm)',
+                          background: 'var(--accent-brass-soft)',
+                          border: '1px solid rgba(184, 134, 45, 0.28)',
+                          fontSize: '0.77rem',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          <span style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>
+                            Preheat baseline:
+                          </span>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <input
+                              type="number"
+                              min={150}
+                              max={600}
+                              step={25}
+                              value={baseline.baselineTemp}
+                              onChange={(e) =>
+                                updateItem(idx, {
+                                  preheatBaselineTemp: Math.max(
+                                    AMBIENT_TEMP_F + 25,
+                                    Number(e.target.value) || DEFAULT_PREHEAT_BASELINE_TEMP
+                                  ),
+                                })
+                              }
+                              style={{
+                                width: 62,
+                                padding: '3px 5px',
+                                borderRadius: 5,
+                                border: '1px solid var(--border-strong)',
+                                background: 'var(--bg-surface)',
+                              }}
+                              className="mono"
+                            />
+                            <span style={{ color: 'var(--ink-secondary)' }}>°F takes</span>
+                          </label>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <input
+                              type="number"
+                              min={0}
+                              max={60}
+                              step={1}
+                              value={baseline.baselineMin}
+                              onChange={(e) =>
+                                updateItem(idx, {
+                                  preheatBaselineMin: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              style={{
+                                width: 54,
+                                padding: '3px 5px',
+                                borderRadius: 5,
+                                border: '1px solid var(--border-strong)',
+                                background: 'var(--bg-surface)',
+                              }}
+                              className="mono"
+                            />
+                            <span style={{ color: 'var(--ink-secondary)' }}>min</span>
+                          </label>
+                        </div>
+                        <div
+                          className="mono"
+                          style={{ fontSize: '0.73rem', color: 'var(--ink-secondary)' }}
+                          title="Estimated linearly from 70°F ambient room temperature"
+                        >
+                          Est. from cold:{' '}
+                          {PREVIEW_TEMPS.map((t, i) => (
+                            <span key={t}>
+                              {i > 0 ? ' · ' : ''}
+                              <strong>{t}°F</strong> → {estimatePreheatDurationMin(AMBIENT_TEMP_F, t, app)}m
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             ))}
@@ -304,7 +409,18 @@ export const ApplianceModal: React.FC<ApplianceModalProps> = ({ appliances, onSa
           </div>
 
           <div className="modal-footer">
-            <span />
+            <label
+              className="dep-check-item"
+              style={{ fontSize: '0.8rem', color: 'var(--ink-secondary)' }}
+              title="Persist these appliance settings and preheat baselines across all future events"
+            >
+              <input
+                type="checkbox"
+                checked={saveAsDefault}
+                onChange={(e) => setSaveAsDefault(e.target.checked)}
+              />
+              Save as permanent kitchen defaults
+            </label>
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="button" className="btn btn-ghost" onClick={onClose}>
                 Cancel

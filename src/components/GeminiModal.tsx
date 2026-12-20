@@ -33,6 +33,7 @@ interface GeminiModalProps {
   targetDinnerMin: number;
   projectedDinnerMin: number;
   nowMin?: number;
+  eventNotes?: string;
   apiKey: string;
   onOpenSettings: () => void;
   onApplyScheduleUpdates: (
@@ -54,6 +55,7 @@ export const GeminiModal: React.FC<GeminiModalProps> = ({
   targetDinnerMin,
   projectedDinnerMin,
   nowMin,
+  eventNotes,
   apiKey,
   onOpenSettings,
   onApplyScheduleUpdates,
@@ -98,7 +100,8 @@ export const GeminiModal: React.FC<GeminiModalProps> = ({
     const prompt = buildGeminiChatPrompt(
       appliances,
       menuInput,
-      effectiveMode === 'add' ? steps : undefined
+      effectiveMode === 'add' ? steps : undefined,
+      eventNotes
     );
     navigator.clipboard.writeText(prompt);
     setCopiedPrompt(true);
@@ -147,7 +150,8 @@ export const GeminiModal: React.FC<GeminiModalProps> = ({
         apiKey,
         menuInput,
         appliances,
-        effectiveMode === 'add' ? steps : undefined
+        effectiveMode === 'add' ? steps : undefined,
+        eventNotes
       );
       const meals = parseImportedMeals(
         JSON.stringify(generated),
@@ -202,7 +206,8 @@ export const GeminiModal: React.FC<GeminiModalProps> = ({
         appliances,
         targetDinnerMin,
         nowMin,
-        (msg) => setVerifyStatus(msg)
+        (msg) => setVerifyStatus(msg),
+        eventNotes
       );
       setChatTurns((prev) => [...prev, { role: 'model', text: res.reply }]);
       setProposedUpdates(res.recommendedUpdates);
