@@ -96,6 +96,8 @@ export interface MealStep {
   actualStartMin?: number;
   /** Actual end time in minutes-from-midnight (when done) */
   actualEndMin?: number;
+  /** Epoch ms when remainingSec was captured during cloud push, used to compensate timer drift on pull */
+  timerSyncedAt?: number;
 }
 
 export type DishCourse =
@@ -296,6 +298,33 @@ export interface AppSettings {
   simulatedNowMin: number;
   geminiApiKey: string;
   syncPasscode: string;
+  /** Automatically push/pull changes across devices when a sync passcode is configured (default true) */
+  autoSyncEnabled?: boolean;
+}
+
+export type SyncStatus =
+  | 'idle'
+  | 'pending'
+  | 'syncing'
+  | 'synced'
+  | 'offline'
+  | 'conflict'
+  | 'error';
+
+export interface SyncHistoryEntry {
+  id: string;
+  syncVersion: number;
+  savedAt: number;
+  createdAt: number;
+  deviceId?: string;
+  deviceLabel?: string;
+  label?: string;
+  isCheckpoint?: boolean;
+  restoredFrom?: number;
+  eventCount: number;
+  dishCount: number;
+  stepCount: number;
+  activeEventName?: string;
 }
 
 export interface ScheduleSnapshot {

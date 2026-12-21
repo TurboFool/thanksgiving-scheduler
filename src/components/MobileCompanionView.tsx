@@ -8,12 +8,14 @@ import {
   ChevronRight,
   Clock,
   Cloud,
+  CloudOff,
   ExternalLink,
   Flame,
   Monitor,
   MoreHorizontal,
   Pause,
   Play,
+  RefreshCw,
   Refrigerator,
   Search,
   Settings,
@@ -31,6 +33,7 @@ import type {
   MealItem,
   MealStep,
   ScheduledStep,
+  SyncStatus,
 } from '../types';
 import { formatCountdownSec, formatDuration, formatTimeMin } from '../scheduler';
 import {
@@ -62,6 +65,7 @@ interface MobileCompanionViewProps {
   soundEnabled: boolean;
   hasUnsyncedChanges: boolean;
   hasRemoteUpdate: boolean;
+  syncStatus?: SyncStatus;
   hasApiKey: boolean;
   groceryList: GroceryListResult;
   groceryNeedCount: number;
@@ -131,6 +135,7 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
   soundEnabled,
   hasUnsyncedChanges,
   hasRemoteUpdate,
+  syncStatus = 'idle',
   hasApiKey,
   groceryList,
   groceryNeedCount,
@@ -307,20 +312,49 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
           <button
             type="button"
             className={`btn btn-secondary companion-icon-btn ${
-              hasUnsyncedChanges || hasRemoteUpdate ? 'sync-dirty' : ''
+              syncStatus === 'conflict' || syncStatus === 'error'
+                ? 'sync-conflict'
+                : hasUnsyncedChanges || hasRemoteUpdate || syncStatus === 'pending'
+                ? 'sync-dirty'
+                : ''
             }`}
             onClick={onOpenSync}
             aria-label="Cloud Sync"
             title={
-              hasRemoteUpdate
+              syncStatus === 'conflict'
+                ? 'Sync conflict — tap to resolve'
+                : syncStatus === 'syncing'
+                ? 'Syncing...'
+                : syncStatus === 'offline'
+                ? 'Offline — changes queued locally'
+                : hasRemoteUpdate
                 ? 'Newer cloud backup available'
                 : hasUnsyncedChanges
                 ? 'Unsynced local changes'
-                : 'Cloud Sync'
+                : 'Cloud Sync (in sync)'
             }
           >
-            <Cloud size={16} />
-            {(hasUnsyncedChanges || hasRemoteUpdate) && <span className="sync-dirty-dot" />}
+            {syncStatus === 'syncing' ? (
+              <RefreshCw size={16} className="spin-icon" />
+            ) : syncStatus === 'offline' ? (
+              <CloudOff size={16} />
+            ) : (
+              <Cloud size={16} />
+            )}
+            {(hasUnsyncedChanges ||
+              hasRemoteUpdate ||
+              syncStatus === 'conflict' ||
+              syncStatus === 'error' ||
+              syncStatus === 'pending') && (
+              <span
+                className="sync-dirty-dot"
+                style={
+                  syncStatus === 'conflict' || syncStatus === 'error'
+                    ? { background: 'var(--status-crimson)' }
+                    : undefined
+                }
+              />
+            )}
           </button>
 
           <div ref={menuRef} style={{ position: 'relative' }}>

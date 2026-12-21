@@ -46,6 +46,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
   const [syncPasscode, setSyncPasscode] = useState(settings.syncPasscode);
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState(settings.autoSyncEnabled !== false);
   const [soundEnabled, setSoundEnabled] = useState(settings.soundEnabled);
   const [voiceEnabled, setVoiceEnabled] = useState(settings.voiceEnabled);
   const [warningAt5Min, setWarningAt5Min] = useState(settings.warningAt5Min);
@@ -68,6 +69,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ...settings,
         geminiApiKey: geminiApiKey.trim(),
         syncPasscode: syncPasscode.trim(),
+        autoSyncEnabled,
         soundEnabled,
         voiceEnabled,
         warningAt5Min,
@@ -164,6 +166,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   placeholder="Shared family passcode"
                 />
               </div>
+
+              <label className="dep-check-item">
+                <input
+                  type="checkbox"
+                  checked={autoSyncEnabled}
+                  onChange={(e) => setAutoSyncEnabled(e.target.checked)}
+                />
+                <span>
+                  Auto-Sync across devices (3s debounced push, focus/30s pull &amp; smart merge)
+                </span>
+              </label>
             </div>
 
             {/* Audio & Voice Notifications */}

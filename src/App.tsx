@@ -10,6 +10,7 @@ import {
   Clock,
   Cloud,
   CloudDownload,
+  CloudOff,
   Columns3,
   FileText,
   Flame,
@@ -45,6 +46,7 @@ import type {
   MealStep,
   ScheduledStep,
   ScheduleSnapshot,
+  SyncStatus,
   ThymeLineWorkspace,
 } from './types';
 import { DEFAULT_APPLIANCES, DEFAULT_STEPS } from './defaultData';
@@ -69,7 +71,9 @@ import {
 } from './gemini';
 import {
   cloneItemForEvent,
+  DEVICE_ID_STORAGE_KEY,
   flattenEventSteps,
+  LAST_SYNCED_WORKSPACE_KEY,
   loadInitialWorkspace,
   SETTINGS_STORAGE_KEY,
   stepsToMealItems,
@@ -100,7 +104,14 @@ import {
   type DuplicateEventOptions,
   type EventFormData,
 } from './components/EventManagerModal';
-import { pullCloudWorkspace } from './sync';
+import {
+  checkCloudVersion,
+  getDeviceLabel,
+  getOrCreateDeviceId,
+  pullCloudWorkspace,
+  pushCloudWorkspace,
+} from './sync';
+import { mergeWorkspacesThreeWay, type MergeConflictItem } from './syncMerge';
 import { registerServiceWorker } from './pwa';
 
 function getRealNowMin(): number {
@@ -253,9 +264,43 @@ export function App() {
       return 0;
     }
   });
+  const [deviceId] = useState<string>(() => getOrCreateDeviceId(DEVICE_ID_STORAGE_KEY));
+  const deviceLabel = useMemo(() => getDeviceLabel(), []);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncConflict, setSyncConflict] = useState<{
+    remote: ThymeLineWorkspace;
+    conflicts: MergeConflictItem[];
+  } | null>(null);
+
+  const autoSyncEnabled = settings.autoSyncEnabled !== false;
   const hasUnsyncedChanges =
     Boolean(settings.syncPasscode.trim() || workspace.syncVersion > 0) &&
     workspace.updatedAt > lastSyncedAt;
+
+  const lastSyncedWorkspaceRef = useRef<ThymeLineWorkspace | null>(null);
+  if (lastSyncedWorkspaceRef.current === null && typeof window !== 'undefined') {
+    try {
+      const rawBase = localStorage.getItem(LAST_SYNCED_WORKSPACE_KEY);
+      if (rawBase) {
+        lastSyncedWorkspaceRef.current = JSON.parse(rawBase) as ThymeLineWorkspace;
+      }
+    } catch {
+      lastSyncedWorkspaceRef.current = null;
+    }
+  }
+
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const lastSyncedAtRef = useRef(lastSyncedAt);
+  lastSyncedAtRef.current = lastSyncedAt;
+  const syncInFlightRef = useRef(false);
+  const syncConflictRef = useRef(syncConflict);
+  syncConflictRef.current = syncConflict;
+  const lastChangeLabelRef = useRef<string | undefined>(undefined);
+  const autoPushTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     try {
@@ -281,6 +326,276 @@ export function App() {
       setToastMessage(null);
       toastTimerRef.current = null;
     }, 3200);
+  };
+
+  const recordCleanSync = (ws: ThymeLineWorkspace) => {
+    lastSyncedWorkspaceRef.current = ws;
+    try {
+      localStorage.setItem(LAST_SYNCED_WORKSPACE_KEY, JSON.stringify(ws));
+    } catch {
+      // ignore storage quota errors
+    }
+    setLastSyncedAt(ws.updatedAt);
+    lastSyncedAtRef.current = ws.updatedAt;
+    setCloudUpdateAvailable(null);
+    setSyncConflict(null);
+    syncConflictRef.current = null;
+    setSyncError(null);
+    setSyncStatus('synced');
+  };
+
+  const performCloudPush = async (opts?: {
+    force?: boolean;
+    label?: string;
+    isCheckpoint?: boolean;
+    silent?: boolean;
+    overrideWorkspace?: ThymeLineWorkspace;
+  }): Promise<{ message?: string; error?: string }> => {
+    const passcode = settingsRef.current.syncPasscode.trim();
+    if (!passcode) return { error: 'Configure your family sync passcode in Settings first.' };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setSyncStatus('offline');
+      return { error: 'Offline — changes stay saved locally and will sync when reconnected.' };
+    }
+    if (syncInFlightRef.current) return {};
+    syncInFlightRef.current = true;
+    setSyncStatus('syncing');
+    setSyncError(null);
+
+    const targetWs = opts?.overrideWorkspace ?? workspaceRef.current;
+    const pushedLocalUpdatedAt = targetWs.updatedAt;
+    const label = opts?.label ?? lastChangeLabelRef.current;
+
+    try {
+      const res = await pushCloudWorkspace(passcode, targetWs, Boolean(opts?.force), {
+        deviceId,
+        deviceLabel,
+        label,
+        isCheckpoint: opts?.isCheckpoint,
+      });
+
+      if (res.conflict && res.remoteWorkspace) {
+        const mergeRes = mergeWorkspacesThreeWay(
+          lastSyncedWorkspaceRef.current,
+          workspaceRef.current,
+          res.remoteWorkspace
+        );
+        if (mergeRes.status === 'clean') {
+          const retryRes = await pushCloudWorkspace(passcode, mergeRes.merged, false, {
+            deviceId,
+            deviceLabel,
+            label: mergeRes.mergedNotes.join(' · ') || 'Auto-merged changes',
+          });
+          if (retryRes.ok && retryRes.syncVersion !== undefined && retryRes.updatedAt !== undefined) {
+            const syncedAt = Math.min(retryRes.updatedAt, Date.now());
+            const finalized: ThymeLineWorkspace = {
+              ...mergeRes.merged,
+              syncVersion: retryRes.syncVersion,
+              updatedAt: syncedAt,
+            };
+            setWorkspace(finalized);
+            recordCleanSync(finalized);
+            lastChangeLabelRef.current = undefined;
+            const noteText =
+              mergeRes.mergedNotes.length > 0
+                ? mergeRes.mergedNotes.join(' · ')
+                : `Merged with Cloud v${res.remoteWorkspace.syncVersion}`;
+            showToast(`${noteText} (now v${retryRes.syncVersion})`);
+            return { message: `${noteText} (saved as v${retryRes.syncVersion}).` };
+          }
+        }
+        setSyncConflict({
+          remote: res.remoteWorkspace,
+          conflicts: mergeRes.conflicts,
+        });
+        setSyncStatus('conflict');
+        return {
+          error: `Conflicting edits between this device and Cloud v${res.remoteWorkspace.syncVersion}. Choose how to resolve below.`,
+        };
+      }
+
+      if (res.ok && res.syncVersion !== undefined && res.updatedAt !== undefined) {
+        const syncedAt = Math.min(res.updatedAt, Date.now());
+        const cleanSnapshot: ThymeLineWorkspace = {
+          ...targetWs,
+          syncVersion: res.syncVersion,
+          updatedAt: syncedAt,
+        };
+        const editedMidFlight =
+          !opts?.overrideWorkspace && workspaceRef.current.updatedAt !== pushedLocalUpdatedAt;
+        if (editedMidFlight) {
+          // Preserve newer local edits while updating syncVersion baseline
+          setWorkspace((prev) => ({
+            ...prev,
+            syncVersion: res.syncVersion!,
+            updatedAt: Math.max(prev.updatedAt, syncedAt + 1),
+          }));
+          lastSyncedWorkspaceRef.current = cleanSnapshot;
+          try {
+            localStorage.setItem(LAST_SYNCED_WORKSPACE_KEY, JSON.stringify(cleanSnapshot));
+          } catch {
+            // ignore storage errors
+          }
+          setLastSyncedAt(syncedAt);
+          lastSyncedAtRef.current = syncedAt;
+          setSyncStatus('pending');
+        } else {
+          setWorkspace(cleanSnapshot);
+          recordCleanSync(cleanSnapshot);
+          lastChangeLabelRef.current = undefined;
+        }
+        const msg = opts?.isCheckpoint
+          ? `Saved checkpoint "${label || 'Manual Checkpoint'}" (v${res.syncVersion}).`
+          : `Saved to cloud (v${res.syncVersion}).`;
+        if (!opts?.silent) showToast(msg);
+        return { message: msg };
+      }
+
+      setSyncStatus('error');
+      return { error: 'Cloud save did not return a valid version.' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save to cloud.';
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setSyncStatus('offline');
+      } else {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      return { error: msg };
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  };
+
+  const performCloudPull = async (
+    silent: boolean
+  ): Promise<{ message?: string; error?: string }> => {
+    const passcode = settingsRef.current.syncPasscode.trim();
+    if (!passcode) return { error: 'Configure your family sync passcode in Settings first.' };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setSyncStatus('offline');
+      return { error: 'Offline — showing your local cached workspace.' };
+    }
+    if (syncInFlightRef.current) return {};
+    syncInFlightRef.current = true;
+    if (!silent) setSyncStatus('syncing');
+
+    try {
+      const res = await pullCloudWorkspace(passcode);
+      if (!res.exists || !res.workspace) {
+        if (!silent) {
+          setSyncStatus('idle');
+          return { message: 'No cloud backup exists yet. Click "Push Now" to create one.' };
+        }
+        return {};
+      }
+
+      const remote = res.workspace;
+      const local = workspaceRef.current;
+      const remoteVer = res.syncVersion ?? remote.syncVersion ?? 0;
+      const localDirty = local.updatedAt > lastSyncedAtRef.current && lastSyncedAtRef.current > 0;
+
+      if (remoteVer > local.syncVersion) {
+        if (!localDirty && settingsRef.current.autoSyncEnabled !== false) {
+          // Safe auto-apply when local has no unpushed edits
+          setWorkspace((prev) => ({
+            ...remote,
+            activeEventId: remote.events.some((e) => e.id === prev.activeEventId)
+              ? prev.activeEventId
+              : remote.activeEventId,
+          }));
+          recordCleanSync(remote);
+          setSelectedStepId(null);
+          setSelectedDish(null);
+          if (silent) {
+            showToast(`Synced updates from cloud (v${remoteVer})`);
+          }
+          return { message: `Synced updates from cloud (v${remoteVer}).` };
+        }
+
+        if (!localDirty && !silent) {
+          setWorkspace((prev) => ({
+            ...remote,
+            activeEventId: remote.events.some((e) => e.id === prev.activeEventId)
+              ? prev.activeEventId
+              : remote.activeEventId,
+          }));
+          recordCleanSync(remote);
+          setSelectedStepId(null);
+          setSelectedDish(null);
+          return { message: `Checked in cloud updates (v${remoteVer}).` };
+        }
+
+        if (!localDirty && settingsRef.current.autoSyncEnabled === false) {
+          setCloudUpdateAvailable(remote);
+          sendBrowserNotification('ThymeLine: Newer cloud backup available', {
+            body: `Cloud v${remoteVer} is newer than your local v${local.syncVersion}.`,
+            tag: 'thymeline-cloud-update',
+          });
+          return {};
+        }
+
+        // Local is dirty AND remote advanced -> attempt smart 3-way merge
+        const mergeRes = mergeWorkspacesThreeWay(lastSyncedWorkspaceRef.current, local, remote);
+        if (mergeRes.status === 'clean') {
+          const pushRes = await pushCloudWorkspace(passcode, mergeRes.merged, false, {
+            deviceId,
+            deviceLabel,
+            label: mergeRes.mergedNotes.join(' · ') || 'Auto-merged changes',
+          });
+          if (pushRes.ok && pushRes.syncVersion !== undefined && pushRes.updatedAt !== undefined) {
+            const syncedAt = Math.min(pushRes.updatedAt, Date.now());
+            const finalized: ThymeLineWorkspace = {
+              ...mergeRes.merged,
+              syncVersion: pushRes.syncVersion,
+              updatedAt: syncedAt,
+            };
+            setWorkspace(finalized);
+            recordCleanSync(finalized);
+            const msg = `Auto-merged with Cloud v${remoteVer} (saved v${pushRes.syncVersion})`;
+            showToast(msg);
+            return { message: msg };
+          }
+        }
+
+        setSyncConflict({ remote, conflicts: mergeRes.conflicts });
+        setSyncStatus('conflict');
+        if (silent) {
+          sendBrowserNotification('ThymeLine: Sync conflict needs review', {
+            body: `Cloud v${remoteVer} conflicts with local edits. Open Sync to choose.`,
+            tag: 'thymeline-sync-conflict',
+          });
+        }
+        return {
+          error: `Conflicting edits between this device and Cloud v${remoteVer}. Choose how to resolve below.`,
+        };
+      }
+
+      if (remoteVer === local.syncVersion) {
+        if (!localDirty || (lastSyncedAtRef.current === 0 && local.updatedAt <= remote.updatedAt)) {
+          recordCleanSync(remote);
+        }
+        return { message: `Already up to date (v${remoteVer}).` };
+      }
+
+      if (!silent) {
+        return {
+          message: `Local copy (v${local.syncVersion}) is newer than Cloud (v${remoteVer}). Push to update cloud.`,
+        };
+      }
+      return {};
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to check in from cloud.';
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setSyncStatus('offline');
+      } else if (!silent) {
+        setSyncStatus('error');
+        setSyncError(msg);
+      }
+      return { error: msg };
+    } finally {
+      syncInFlightRef.current = false;
+    }
   };
 
   const activeEvent = useMemo(
@@ -313,40 +628,99 @@ export function App() {
     setBrowserNotificationsEnabled(settings.browserNotificationsEnabled !== false);
   }, [settings.browserNotificationsEnabled]);
 
-  // Silent background check on page load for a newer cloud backup
+  // Initial pull on load / passcode change / Auto-Sync re-enable
+  useEffect(() => {
+    if (!settings.syncPasscode.trim()) {
+      setSyncStatus('idle');
+      return;
+    }
+    void performCloudPull(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.syncPasscode, autoSyncEnabled]);
+
+  // Debounced auto-push (~3s after edits) when Auto-Sync is enabled
   useEffect(() => {
     const passcode = settings.syncPasscode.trim();
-    if (!passcode) return;
-    let cancelled = false;
-    pullCloudWorkspace(passcode)
-      .then((res) => {
-        if (cancelled) return;
-        const remoteVer = res.syncVersion ?? res.workspace?.syncVersion ?? 0;
-        if (res.exists && res.workspace) {
-          if (remoteVer > workspace.syncVersion) {
-            setCloudUpdateAvailable(res.workspace);
-            sendBrowserNotification('ThymeLine: Newer cloud backup available', {
-              body: `Cloud v${remoteVer} is newer than your local v${workspace.syncVersion}.`,
-              tag: 'thymeline-cloud-update',
-            });
-          } else if (
-            remoteVer === workspace.syncVersion &&
-            lastSyncedAt === 0 &&
-            workspace.updatedAt <= res.workspace.updatedAt
-          ) {
-            setLastSyncedAt(res.workspace.updatedAt);
-          }
-        }
-      })
-      .catch(() => {
-        // Ignore offline/network errors during silent background check
-      });
+    if (!passcode || !autoSyncEnabled) {
+      if (autoPushTimerRef.current !== null) {
+        window.clearTimeout(autoPushTimerRef.current);
+        autoPushTimerRef.current = null;
+      }
+      return;
+    }
+    if (!hasUnsyncedChanges || syncConflict) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setSyncStatus('offline');
+      return;
+    }
+
+    if (syncStatus !== 'syncing') {
+      setSyncStatus('pending');
+    }
+    if (autoPushTimerRef.current !== null) {
+      window.clearTimeout(autoPushTimerRef.current);
+    }
+    autoPushTimerRef.current = window.setTimeout(() => {
+      autoPushTimerRef.current = null;
+      void performCloudPush({ silent: true });
+    }, 3000);
+
     return () => {
-      cancelled = true;
+      if (autoPushTimerRef.current !== null) {
+        window.clearTimeout(autoPushTimerRef.current);
+        autoPushTimerRef.current = null;
+      }
     };
-    // Only run on initial load or when syncPasscode changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.syncPasscode]);
+  }, [workspace.updatedAt, settings.syncPasscode, autoSyncEnabled, hasUnsyncedChanges, syncConflict]);
+
+  // Focus, visibility, online/offline, and 30s lightweight meta poll
+  useEffect(() => {
+    const passcode = settings.syncPasscode.trim();
+    if (!passcode || !autoSyncEnabled) return;
+
+    const handleVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void performCloudPull(true);
+      }
+    };
+    const handleOnline = () => {
+      if (workspaceRef.current.updatedAt > lastSyncedAtRef.current && !syncConflictRef.current) {
+        void performCloudPush({ silent: true });
+      } else {
+        void performCloudPull(true);
+      }
+    };
+    const handleOffline = () => setSyncStatus('offline');
+
+    window.addEventListener('focus', handleVisibleOrFocus);
+    document.addEventListener('visibilitychange', handleVisibleOrFocus);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    const pollId = window.setInterval(async () => {
+      if (document.visibilityState !== 'visible') return;
+      if (syncInFlightRef.current || syncConflictRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        const meta = await checkCloudVersion(passcode);
+        if (meta.exists && meta.syncVersion > workspaceRef.current.syncVersion) {
+          void performCloudPull(true);
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    }, 30_000);
+
+    return () => {
+      window.removeEventListener('focus', handleVisibleOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibleOrFocus);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.clearInterval(pollId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.syncPasscode, autoSyncEnabled]);
 
   // Helper to update the active event cleanly
   const updateActiveEvent = (updater: (ev: MealEvent) => MealEvent) => {
@@ -527,6 +901,7 @@ export function App() {
   }, [settings.soundEnabled, settings.voiceEnabled, settings.warningAt5Min, mutedAlarms]);
 
   const pushUndo = (label: string) => {
+    lastChangeLabelRef.current = label;
     setUndoStack((prev) => [
       ...prev.slice(-14),
       {
@@ -2123,6 +2498,7 @@ export function App() {
           soundEnabled={settings.soundEnabled}
           hasUnsyncedChanges={hasUnsyncedChanges}
           hasRemoteUpdate={Boolean(cloudUpdateAvailable)}
+          syncStatus={syncStatus}
           hasApiKey={Boolean(settings.geminiApiKey.trim())}
           groceryList={groceryList}
           groceryNeedCount={groceryNeedCount}
@@ -2458,7 +2834,12 @@ export function App() {
             type="button"
             className="btn btn-secondary"
             style={
-              hasUnsyncedChanges
+              syncStatus === 'conflict' || syncStatus === 'error'
+                ? {
+                    borderColor: 'var(--status-crimson)',
+                    background: 'var(--status-crimson-soft)',
+                  }
+                : hasUnsyncedChanges || syncStatus === 'pending'
                 ? {
                     borderColor: 'var(--status-amber)',
                     background: 'var(--status-amber-soft)',
@@ -2467,13 +2848,52 @@ export function App() {
             }
             onClick={() => setShowSyncModal(true)}
             title={
-              hasUnsyncedChanges
-                ? 'Unsynced local changes — click to save to cloud backup'
-                : 'Cloudflare R2/KV Sync (in sync)'
+              syncStatus === 'conflict'
+                ? 'Sync conflict — click to review and resolve'
+                : syncStatus === 'error'
+                ? `Sync error: ${syncError || 'click to inspect'}`
+                : syncStatus === 'syncing'
+                ? 'Syncing with cloud...'
+                : syncStatus === 'offline'
+                ? 'Offline — changes are saved locally'
+                : syncStatus === 'pending' || hasUnsyncedChanges
+                ? autoSyncEnabled && settings.syncPasscode.trim()
+                  ? 'Changes queued for Auto-Sync — click for details & version history'
+                  : 'Unsynced local changes — click to save to cloud backup'
+                : 'Cloud Sync & Version History (in sync)'
             }
           >
-            <Cloud size={14} /> Sync
-            {hasUnsyncedChanges && <span className="sync-dirty-dot" aria-label="Unsynced changes" />}
+            {syncStatus === 'syncing' ? (
+              <RefreshCw size={14} className="spin-icon" />
+            ) : syncStatus === 'offline' ? (
+              <CloudOff size={14} />
+            ) : (
+              <Cloud size={14} />
+            )}{' '}
+            Sync
+            {(syncStatus === 'conflict' ||
+              syncStatus === 'error' ||
+              syncStatus === 'pending' ||
+              hasUnsyncedChanges) && (
+              <span
+                className="sync-dirty-dot"
+                style={
+                  syncStatus === 'conflict' || syncStatus === 'error'
+                    ? {
+                        background: 'var(--status-crimson)',
+                        boxShadow: '0 0 0 2px rgba(185, 28, 28, 0.22)',
+                      }
+                    : undefined
+                }
+                aria-label={
+                  syncStatus === 'conflict'
+                    ? 'Sync conflict'
+                    : syncStatus === 'error'
+                    ? 'Sync error'
+                    : 'Unsynced changes'
+                }
+              />
+            )}
           </button>
 
           {isPhoneViewport && (
@@ -2859,11 +3279,10 @@ export function App() {
                     onClick={() => {
                       pushUndo('Sync down newer cloud version');
                       setWorkspace(cloudUpdateAvailable);
-                      setLastSyncedAt(cloudUpdateAvailable.updatedAt);
+                      recordCleanSync(cloudUpdateAvailable);
                       setSelectedStepId(null);
                       setSelectedDish(null);
                       showToast(`Synced from cloud (v${cloudUpdateAvailable.syncVersion})`);
-                      setCloudUpdateAvailable(null);
                     }}
                   >
                     <CloudDownload size={12} /> Sync Down (v{cloudUpdateAvailable.syncVersion})
@@ -4090,19 +4509,35 @@ export function App() {
         <SyncModal
           workspace={workspace}
           passcode={settings.syncPasscode}
+          deviceId={deviceId}
+          deviceLabel={deviceLabel}
+          autoSyncEnabled={autoSyncEnabled}
+          syncStatus={syncStatus}
+          syncError={syncError}
+          lastSyncedAt={lastSyncedAt}
           hasUnsyncedChanges={hasUnsyncedChanges}
+          activeConflict={syncConflict}
+          onToggleAutoSync={(enabled) =>
+            setSettings((s) => ({ ...s, autoSyncEnabled: enabled }))
+          }
           onOpenSettings={() => setShowSettingsModal(true)}
-          onApplyRemoteWorkspace={(remote) => {
+          onManualPull={() => performCloudPull(false)}
+          onManualPush={(opts) => performCloudPush({ ...opts, silent: false })}
+          onResolveUseCloud={(remote) => {
+            pushUndo('Use cloud version');
             setWorkspace(remote);
-            setLastSyncedAt(remote.updatedAt);
+            recordCleanSync(remote);
             setSelectedStepId(null);
             setSelectedDish(null);
-            showToast(`Synced from cloud (v${remote.syncVersion})`);
+            showToast(`Loaded Cloud v${remote.syncVersion}`);
           }}
-          onMarkSynced={(syncVersion, updatedAt) => {
-            setWorkspace((prev) => ({ ...prev, syncVersion, updatedAt }));
-            setLastSyncedAt(updatedAt);
-            showToast(`Saved to cloud (v${syncVersion})`);
+          onApplyRestoredWorkspace={(restored, restoredFromVer) => {
+            pushUndo(`Restore Cloud v${restoredFromVer}`);
+            setWorkspace(restored);
+            recordCleanSync(restored);
+            setSelectedStepId(null);
+            setSelectedDish(null);
+            showToast(`Restored v${restoredFromVer} as v${restored.syncVersion}`);
           }}
           onClose={() => setShowSyncModal(false)}
         />

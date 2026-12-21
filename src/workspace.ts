@@ -12,6 +12,8 @@ import { DEFAULT_APPLIANCES, DEFAULT_SAMPLE_INGREDIENTS, DEFAULT_STEPS } from '.
 export const WORKSPACE_STORAGE_KEY = 'thymeline_workspace_v1';
 export const SETTINGS_STORAGE_KEY = 'thymeline_settings_v1';
 export const LEGACY_STORAGE_KEY = 'harvestline_state_v1';
+export const LAST_SYNCED_WORKSPACE_KEY = 'thymeline_last_synced_workspace_v1';
+export const DEVICE_ID_STORAGE_KEY = 'thymeline_device_id_v1';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   targetDinnerMin: 17 * 60, // 5:00 PM
@@ -23,6 +25,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   simulatedNowMin: 12 * 60 + 30,
   geminiApiKey: '',
   syncPasscode: '',
+  autoSyncEnabled: true,
 };
 
 export const DEFAULT_FINISH_CONSTRAINT: FinishConstraint = {

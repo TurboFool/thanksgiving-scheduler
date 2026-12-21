@@ -60,7 +60,8 @@ thanksgiving-scheduler/
     ├── audio.ts                # Web Audio API alarm synthesizer & SpeechSynthesis helper
     ├── notifications.ts        # Browser Notification API helper & permission management
     ├── pwa.ts                  # Production-only Service Worker registration & update prompt helper
-    ├── sync.ts                 # Cloudflare R2/KV sync API client
+    ├── sync.ts                 # Cloudflare R2/KV sync API client, history & rollback helpers
+    ├── syncMerge.ts            # Pure 3-way smart merge & workspace diff summarizer
     ├── gemini.ts               # Gemini prompt builder, skill instructions, JSON importer & API client
     └── components/
         ├── DishBoard.tsx       # Default right-pane scrollable dish columns with synced timers/check-offs
@@ -74,8 +75,8 @@ thanksgiving-scheduler/
         ├── MealLibraryModal.tsx # Browse & import reusable dishes across events
         ├── ApplianceModal.tsx  # Configure appliances, capacities, modes & preheat baselines
         ├── GeminiModal.tsx     # Prompt copy/paste JSON import, Gemini API evaluator & JSON export
-        ├── SyncModal.tsx       # Push/pull cloud backup & unsynced changes indicator
-        ├── SettingsModal.tsx   # Credentials, audio/voice/notification tests, pull-up toggle & clock mode
+        ├── SyncModal.tsx       # Auto-Sync controls, conflict resolution, checkpoints & version rollback
+        ├── SettingsModal.tsx   # Credentials, Auto-Sync, audio/voice/notification tests & clock mode
         └── PrintPlanModal.tsx  # View, copy, pop out, or print clean text meal plans
 ```
 

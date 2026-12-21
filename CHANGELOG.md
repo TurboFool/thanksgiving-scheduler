@@ -5,6 +5,24 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.25.0] — 2026-12-21
+
+### Added
+- **Auto-Sync Across Devices (`src/App.tsx`, `src/sync.ts`, `src/types.ts`, `src/workspace.ts`, `src/components/SyncModal.tsx`, `src/components/SettingsModal.tsx`, `src/components/MobileCompanionView.tsx`, `src/index.css`)**:
+  - Enabled **Auto-Sync** by default once a family sync passcode is configured (`AppSettings.autoSyncEnabled`), toggleable anytime in **Sync** and **Settings**.
+  - Runs debounced background pushes (~3s after edits, skipping 1s countdown ticks so running timers never loop), silent pulls on app load, tab focus, `visibilitychange`, and reconnect (`online`), plus a lightweight 30-second version poll (`GET /api/sync?meta=1`) while active.
+  - Shows live sync state (`syncing`, `pending`, `synced`, `offline`, `conflict`, `error`) with spinning/offline icons and conflict/dirty indicator dots in both the desktop top bar and Mobile Companion Mode.
+  - Stamps `timerSyncedAt` on running timed steps during push and compensates elapsed time on pull so live countdown timers stay accurate across devices.
+- **3-Way Smart Merge & Conflict Resolution (`src/syncMerge.ts`, `src/components/SyncModal.tsx`)**:
+  - Tracks the last cleanly synced baseline (`thymeline_last_synced_workspace_v1`) and runs a pure 3-way merge on concurrent edits—auto-merging non-overlapping changes (e.g., phone Grocery check-offs alongside desktop recipe edits, or metadata edits alongside separate step updates) while preserving each device's `activeEventId`.
+  - Only pauses Auto-Sync to prompt (**Use Cloud** vs. **Keep Mine & Push**) with an itemized diff list when both devices edit the exact same field/step concurrently.
+- **Cloud Version History, Checkpoints & Non-Destructive Rollback (`functions/api/sync.ts`, `src/sync.ts`, `src/components/SyncModal.tsx`)**:
+  - Added versioned snapshot storage compatible with both R2 (`THYMELINE_BUCKET`) and KV (`THYMELINE_KV`), retaining the last **25** auto-sync revisions (coalescing rapid same-device edits within 5 minutes anchored on `createdAt`) plus up to **15** pinned manual checkpoints (e.g., *"Before Thanksgiving Day"*).
+  - Added `GET ?meta=1`, `GET ?history=1`, `GET ?version=<id>`, and `POST` actions (`restore`, `pin`, `deleteSnapshot`). Restoring preserves the current cloud state in history and writes a new latest version (`remoteVersion + 1`) so rollbacks themselves are reversible.
+  - Added **Save Checkpoint**, **Preview** (workspace diff summary via `summarizeWorkspaceDiff`), **Pin**, inline-confirmed **Restore**, and checkpoint deletion in `SyncModal`.
+
+---
+
 ## [2.24.0] — 2026-12-20
 
 ### Added
