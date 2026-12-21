@@ -66,6 +66,7 @@ thanksgiving-scheduler/
         ├── DishBoard.tsx       # Default right-pane scrollable dish columns with synced timers/check-offs
         ├── PrepAheadView.tsx   # Pre-meal-day Prep-Ahead vertical dish lanes with lead-time filter
         ├── GroceryListView.tsx # Consolidated grocery list with Pantry Check, Shopping Mode & extras
+        ├── MobileCompanionView.tsx # Second-screen phone companion view (Grocery, Recipes, Timeline, Prep)
         ├── GanttTimeline.tsx   # Optional appliance-lane Gantt chart, SVG dependency arrows, NOW playhead
         ├── EventManagerModal.tsx # Browse, create, edit details/notes, duplicate & delete events
         ├── StepModal.tsx       # Add/edit/duplicate/delete cooking step modal

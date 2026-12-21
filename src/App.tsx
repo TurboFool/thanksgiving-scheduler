@@ -24,6 +24,7 @@ import {
   Settings,
   ShoppingCart,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   StickyNote,
   Trash2,
@@ -84,6 +85,7 @@ import { getDishColor, getDishColorByName } from './dishColors';
 import { DishBoard } from './components/DishBoard';
 import { PrepAheadView } from './components/PrepAheadView';
 import { GroceryListView } from './components/GroceryListView';
+import { MobileCompanionView, type CompanionTab } from './components/MobileCompanionView';
 import { GanttTimeline } from './components/GanttTimeline';
 import { StepModal } from './components/StepModal';
 import { MealItemModal } from './components/MealItemModal';
@@ -160,6 +162,55 @@ export function App() {
   const [prepBannerExpanded, setPrepBannerExpanded] = useState<boolean>(true);
   const [prepSuggestLoading, setPrepSuggestLoading] = useState<boolean>(false);
   const [groceryConsolidating, setGroceryConsolidating] = useState<boolean>(false);
+  const [isPhoneViewport, setIsPhoneViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)').matches : false
+  );
+  const [companionOverride, setCompanionOverride] = useState<'auto' | 'companion' | 'full'>(() => {
+    try {
+      const saved = localStorage.getItem('thymeline_companion_override_v1');
+      if (saved === 'companion' || saved === 'full') return saved;
+      return 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [companionTab, setCompanionTab] = useState<CompanionTab>(() => {
+    try {
+      const saved = localStorage.getItem('thymeline_companion_tab_v1');
+      if (saved === 'recipes' || saved === 'timeline' || saved === 'prep') return saved;
+      return 'grocery';
+    } catch {
+      return 'grocery';
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => setIsPhoneViewport(e.matches);
+    setIsPhoneViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('thymeline_companion_override_v1', companionOverride);
+    } catch {
+      // ignore storage errors
+    }
+  }, [companionOverride]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('thymeline_companion_tab_v1', companionTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [companionTab]);
+
+  const isCompanionMode =
+    companionOverride === 'companion' || (companionOverride === 'auto' && isPhoneViewport);
   const [timersExpanded, setTimersExpanded] = useState<boolean>(true);
   const [completedExpanded, setCompletedExpanded] = useState<boolean>(false);
   const [showMoreMenu, setShowMoreMenu] = useState<boolean>(false);
@@ -1989,6 +2040,59 @@ export function App() {
 
   return (
     <div className="app-shell">
+      {isCompanionMode ? (
+        <MobileCompanionView
+          events={workspace.events}
+          activeEvent={activeEvent}
+          mealItems={orderedMealItems}
+          appliances={appliances}
+          scheduledSteps={schedule.steps}
+          activeSteps={activeSteps}
+          prepAheadSteps={prepAheadSteps}
+          incompletePrepAheadSteps={incompletePrepAheadSteps}
+          dishColorMap={dishColorMap}
+          mutedAlarms={mutedAlarms}
+          nowMin={nowMin}
+          targetDinnerMin={targetDinnerMin}
+          dinnerDeltaMin={delta}
+          soundEnabled={settings.soundEnabled}
+          hasUnsyncedChanges={hasUnsyncedChanges}
+          hasRemoteUpdate={Boolean(cloudUpdateAvailable)}
+          hasApiKey={Boolean(settings.geminiApiKey.trim())}
+          groceryList={groceryList}
+          groceryNeedCount={groceryNeedCount}
+          groceryConsolidating={groceryConsolidating}
+          activeTab={companionTab}
+          onChangeTab={setCompanionTab}
+          onSelectEvent={(id) => {
+            setWorkspace((prev) => ({ ...prev, activeEventId: id }));
+            setSelectedStepId(null);
+            setSelectedDish(null);
+          }}
+          onOpenSync={() => setShowSyncModal(true)}
+          onOpenSettings={() => setShowSettingsModal(true)}
+          onOpenEvents={() => setEventModalMode('list')}
+          onSwitchToFullView={() => setCompanionOverride('full')}
+          onToggleSound={() => setSettings((s) => ({ ...s, soundEnabled: !s.soundEnabled }))}
+          onEditDish={(item) => setEditingMealItem({ item, target: 'event' })}
+          onNotify={showToast}
+          onSetGroceryStatus={setGroceryItemStatus}
+          onSetGroceryExtra={setGroceryItemExtra}
+          onAddManualGrocery={addManualGroceryItem}
+          onSetManualGroceryStatus={setManualGroceryItemStatus}
+          onDeleteManualGrocery={deleteManualGroceryItem}
+          onSmartConsolidateGrocery={handleSmartConsolidateGrocery}
+          onClearSmartGrocerySnapshot={clearSmartGrocerySnapshot}
+          onStartStep={startStep}
+          onPauseStep={pauseStep}
+          onCompleteStep={completeStep}
+          onReopenStep={reopenStep}
+          onExtendStep={extendStep}
+          onMuteAlarm={(stepId) => setMutedAlarms((prev) => new Set(prev).add(stepId))}
+          onMoveToMealDay={moveStepToMealDay}
+        />
+      ) : (
+        <>
       {/* Top Command Bar */}
       <header className="top-bar">
         <div className="brand-group">
@@ -2304,6 +2408,17 @@ export function App() {
             <Cloud size={14} /> Sync
             {hasUnsyncedChanges && <span className="sync-dirty-dot" aria-label="Unsynced changes" />}
           </button>
+
+          {isPhoneViewport && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setCompanionOverride('companion')}
+              title="Switch to Mobile Companion Mode"
+            >
+              <Smartphone size={14} /> Companion
+            </button>
+          )}
 
           <button
             type="button"
@@ -3506,6 +3621,8 @@ export function App() {
           </div>
         </section>
       </main>
+        </>
+      )}
 
       {/* Modals */}
       {editingStep !== null && (
@@ -3927,6 +4044,17 @@ export function App() {
           settings={settings}
           simulatedNowMin={nowMin}
           simTimeOverridden={Boolean(activeEvent.simTimeOverridden)}
+          companionOverride={companionOverride}
+          onChangeCompanionOverride={(mode) => {
+            setCompanionOverride(mode);
+            showToast(
+              mode === 'companion'
+                ? 'Switched to Mobile Companion Mode'
+                : mode === 'full'
+                ? 'Switched to Full View'
+                : 'Display mode set to Auto (≤ 768px)'
+            );
+          }}
           onSave={(nextSettings, nextSimMin, nextSimOverridden) => {
             setSettings(nextSettings);
             updateActiveEvent((ev) => ({

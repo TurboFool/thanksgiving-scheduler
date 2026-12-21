@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Settings, Volume2, Bell, KeyRound, Clock } from 'lucide-react';
+import { X, Settings, Volume2, Bell, KeyRound, Clock, Smartphone } from 'lucide-react';
 import type { AppSettings } from '../types';
 import { soundManager } from '../audio';
 import {
@@ -12,6 +12,8 @@ interface SettingsModalProps {
   settings: AppSettings;
   simulatedNowMin: number;
   simTimeOverridden?: boolean;
+  companionOverride?: 'auto' | 'companion' | 'full';
+  onChangeCompanionOverride?: (mode: 'auto' | 'companion' | 'full') => void;
   onSave: (
     nextSettings: AppSettings,
     nextSimulatedNowMin?: number,
@@ -37,6 +39,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   simulatedNowMin,
   simTimeOverridden = false,
+  companionOverride = 'auto',
+  onChangeCompanionOverride,
   onSave,
   onClose,
 }) => {
@@ -318,6 +322,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Counter/prep-only steps finished early won&apos;t pull hot cooking steps forward. Manual pinned times are always respected.
               </p>
             </div>
+
+            {onChangeCompanionOverride && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="section-label">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Smartphone size={12} /> Mobile / Display Mode
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      { key: 'auto', label: 'Auto (≤ 768px)' },
+                      { key: 'companion', label: 'Companion Mode' },
+                      { key: 'full', label: 'Full View' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      className={`btn ${
+                        companionOverride === opt.key ? 'btn-primary' : 'btn-secondary'
+                      }`}
+                      style={{ flex: '1 1 110px', justifyContent: 'center', fontSize: '0.76rem' }}
+                      onClick={() => onChangeCompanionOverride(opt.key)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p style={{ margin: 0, fontSize: '0.74rem', color: 'var(--ink-muted)' }}>
+                  Companion Mode focuses on second-screen access to Grocery, Recipes, Timeline, and
+                  Prep-Ahead with a bottom tab bar. Applies immediately.
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="modal-footer">

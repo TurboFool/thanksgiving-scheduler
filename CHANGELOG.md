@@ -5,6 +5,18 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.23.0] — 2026-12-20
+
+### Added
+- **Mobile View & Companion Mode (`src/components/MobileCompanionView.tsx`, `src/components/SettingsModal.tsx`, `src/App.tsx`, `src/index.css`)**:
+  - Auto-activates on phone-width viewports (`<= 768px`) with a persistent **`Auto (≤ 768px)` | `Companion Mode` | `Full View`** selector in `SettingsModal`, a **`Switch to Full View`** item in the Companion `⋯` menu, and a **`Companion`** return button in the Full View header on phone screens.
+  - Features a thumb-friendly 4-tab fixed bottom navigation bar (**`Grocery`** | **`Recipes`** | **`Timeline`** | **`Prep`**) with live badges (remembers last-used tab, defaulting to **Grocery**), a slim top bar (Event selector, target serve pill, Sync icon with unsynced dot, `⋯` menu), and safe-area inset support for installed PWAs.
+  - Adds a pinned **Mini Active Timers Strip** across all 4 tabs whenever timers are running/paused (with `Silence`, `+5m`, `Pause`/`Resume`, and `Done`).
+  - Adds a purpose-built **Recipes** reader tab with search, collapsible Event Notes, scaled ingredients with tap-to-strike check-off, instructions/notes, prep-ahead notes, scheduled steps, and new-tab **`Recipe`** links.
+  - Keeps **Grocery**, **Timeline** (including the Unfinished Prep-Ahead recovery banner), and **Prep** (with lead-time filter) fully interactive for second-screen kitchen & in-store use while hiding heavy planning editors.
+
+---
+
 ## [2.22.0] — 2026-12-20
 
 ### Added

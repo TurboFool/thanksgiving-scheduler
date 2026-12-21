@@ -12,6 +12,7 @@ For full architecture and scheduling math, see [PROJECT_OVERVIEW.md](./PROJECT_O
 - **Per-Appliance Preheat Calibration**: Configure `Needs Preheat` and a baseline (default `400°F` taking `X` minutes) per appliance to linearly estimate cold preheats and mid-cook temperature jumps, with permanent kitchen defaults and automatic recalculation of auto-generated preheat steps.
 - **Multi-Event Manager & Event Notes**: Browse, create, edit details/notes, duplicate (with selectable dishes/notes/appliance overrides), and delete meal events. Event notes are automatically passed into Gemini schedule evaluations and dish processing.
 - **Meal Library, Recipe Scaling & Printable Plan**: Reuse saved dishes across events, deterministically scale ingredient quantities, and print or pop out clean chronological or per-dish plans.
+- **Mobile Companion Mode**: Auto-activates on phone-width screens (`<= 768px`, toggleable anytime in Settings) with a 4-tab bottom bar (**Grocery**, **Recipes**, **Timeline**, **Prep**), slim top header with Sync, and a pinned mini Active Timers strip for second-screen kitchen and in-store use.
 - **Installable PWA, Offline Audio & Cloud Sync**: Home-screen installable Progressive Web App with safe static app-shell caching (strictly bypassing `/api/sync`, import/export, and cross-origin requests) and a non-disruptive update toast, plus Web Audio alarms, Web Speech announcements, desktop notifications, `localStorage` persistence, and optional Cloudflare R2/KV sync (`functions/api/sync.ts`).
 
 ## Local Development
