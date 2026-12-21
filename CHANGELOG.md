@@ -5,6 +5,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.25.1] — 2026-12-21
+
+### Fixed
+- **Mobile Companion Viewport Lock & Persistent Top/Bottom Bars (`index.html`, `src/index.css`)**:
+  - Replaced `height: 100vh` on `.app-shell` with `height: 100%; height: 100dvh;` and locked `html, body, #root` to `100dvh` with `overflow: hidden` and `overscroll-behavior: none` so mobile browser chrome (iOS Safari / Android Chrome toolbars) no longer makes the outer page taller than the visible viewport.
+  - Anchored `.companion-shell` via `position: fixed; inset: 0;` (`z-index: 1`) so both `.companion-top-bar` and `.companion-bottom-nav` remain simultaneously visible regardless of scroll position.
+  - Added `viewport-fit=cover` to `index.html` and full safe-area inset padding on `.companion-top-bar` and `.companion-bottom-nav`, plus `max-height: 90dvh` on `.modal-card`.
+  - Removed the redundant nested scroll container on `.companion-shell .grocery-view` so `.companion-body` (`flex: 1 1 0%; overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch;`) acts as the single smooth scroll container across all 4 Companion tabs.
+
+---
+
 ## [2.25.0] — 2026-12-21
 
 ### Added
