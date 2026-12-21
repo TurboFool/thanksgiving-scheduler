@@ -1893,14 +1893,18 @@ export function App() {
     updateActiveEvent((ev) => {
       const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
       const nextStatuses = { ...prev.statuses };
+      const nextOnHand = prev.onHand ? { ...prev.onHand } : undefined;
       if (status === 'need') {
         delete nextStatuses[key];
       } else {
         nextStatuses[key] = status;
+        if (status === 'have' && nextOnHand && nextOnHand[key]) {
+          delete nextOnHand[key];
+        }
       }
       return {
         ...ev,
-        groceryState: { ...prev, statuses: nextStatuses },
+        groceryState: { ...prev, statuses: nextStatuses, onHand: nextOnHand },
         updatedAt: Date.now(),
       };
     });
@@ -1922,6 +1926,35 @@ export function App() {
       return {
         ...ev,
         groceryState: { ...prev, extras: nextExtras },
+        updatedAt: Date.now(),
+      };
+    });
+  };
+
+  const setGroceryItemOnHand = (
+    key: string,
+    amountText: string | null,
+    autoMarkHave = false
+  ) => {
+    pushUndo(amountText ? 'Set partial on-hand amount' : 'Clear partial on-hand amount');
+    updateActiveEvent((ev) => {
+      const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
+      const nextOnHand = { ...(prev.onHand ?? {}) };
+      const nextStatuses = { ...prev.statuses };
+      if (!amountText || !amountText.trim()) {
+        delete nextOnHand[key];
+      } else if (autoMarkHave) {
+        delete nextOnHand[key];
+        nextStatuses[key] = 'have';
+      } else {
+        nextOnHand[key] = amountText.trim();
+        if (nextStatuses[key] === 'have') {
+          delete nextStatuses[key];
+        }
+      }
+      return {
+        ...ev,
+        groceryState: { ...prev, statuses: nextStatuses, onHand: nextOnHand },
         updatedAt: Date.now(),
       };
     });
@@ -1955,7 +1988,39 @@ export function App() {
         ...ev,
         groceryState: {
           ...prev,
-          manualItems: prev.manualItems.map((m) => (m.id === id ? { ...m, status } : m)),
+          manualItems: prev.manualItems.map((m) =>
+            m.id === id
+              ? { ...m, status, ...(status === 'have' ? { onHand: undefined } : {}) }
+              : m
+          ),
+        },
+        updatedAt: Date.now(),
+      };
+    });
+  };
+
+  const setManualGroceryItemOnHand = (
+    id: string,
+    amountText: string | null,
+    autoMarkHave = false
+  ) => {
+    pushUndo(amountText ? 'Set manual item on-hand amount' : 'Clear manual item on-hand amount');
+    updateActiveEvent((ev) => {
+      const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
+      return {
+        ...ev,
+        groceryState: {
+          ...prev,
+          manualItems: prev.manualItems.map((m) => {
+            if (m.id !== id) return m;
+            if (!amountText || !amountText.trim()) {
+              return { ...m, onHand: undefined };
+            }
+            if (autoMarkHave) {
+              return { ...m, onHand: undefined, status: 'have' };
+            }
+            return { ...m, onHand: amountText.trim(), status: m.status === 'have' ? 'need' : m.status };
+          }),
         },
         updatedAt: Date.now(),
       };
@@ -2078,8 +2143,10 @@ export function App() {
           onNotify={showToast}
           onSetGroceryStatus={setGroceryItemStatus}
           onSetGroceryExtra={setGroceryItemExtra}
+          onSetGroceryOnHand={setGroceryItemOnHand}
           onAddManualGrocery={addManualGroceryItem}
           onSetManualGroceryStatus={setManualGroceryItemStatus}
+          onSetManualGroceryOnHand={setManualGroceryItemOnHand}
           onDeleteManualGrocery={deleteManualGroceryItem}
           onSmartConsolidateGrocery={handleSmartConsolidateGrocery}
           onClearSmartGrocerySnapshot={clearSmartGrocerySnapshot}
@@ -3590,8 +3657,10 @@ export function App() {
                 consolidating={groceryConsolidating}
                 onSetStatus={setGroceryItemStatus}
                 onSetExtra={setGroceryItemExtra}
+                onSetOnHand={setGroceryItemOnHand}
                 onAddManualItem={addManualGroceryItem}
                 onSetManualStatus={setManualGroceryItemStatus}
+                onSetManualOnHand={setManualGroceryItemOnHand}
                 onDeleteManualItem={deleteManualGroceryItem}
                 onSmartConsolidate={handleSmartConsolidateGrocery}
                 onClearSmartSnapshot={clearSmartGrocerySnapshot}

@@ -177,6 +177,7 @@ export interface ManualGroceryItem {
   name: string;
   quantity?: string;
   note?: string;
+  onHand?: string;
   status: GroceryItemStatus;
 }
 
@@ -192,6 +193,8 @@ export interface SmartConsolidatedGroceryItem {
 export interface EventGroceryState {
   statuses: Record<string, GroceryItemStatus>;
   extras: Record<string, GroceryExtraAdjustment>;
+  /** Partial on-hand amounts keyed by grocery item key (e.g. "2 sticks", "1 cup") */
+  onHand?: Record<string, string>;
   manualItems: ManualGroceryItem[];
   smartSnapshot?: {
     items: SmartConsolidatedGroceryItem[];

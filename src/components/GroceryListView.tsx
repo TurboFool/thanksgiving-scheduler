@@ -21,6 +21,7 @@ import type {
   SmartConsolidatedGroceryItem,
 } from '../types';
 import {
+  computeRemainingFromText,
   formatGroceryListText,
   formatSmartExtraDisplay,
   type ConsolidatedGroceryItem,
@@ -38,8 +39,10 @@ interface GroceryListViewProps {
   consolidating: boolean;
   onSetStatus: (key: string, status: GroceryItemStatus) => void;
   onSetExtra: (key: string, extra: GroceryExtraAdjustment | null) => void;
+  onSetOnHand: (key: string, amountText: string | null, autoMarkHave?: boolean) => void;
   onAddManualItem: (name: string, quantity?: string, note?: string) => void;
   onSetManualStatus: (id: string, status: GroceryItemStatus) => void;
+  onSetManualOnHand: (id: string, amountText: string | null, autoMarkHave?: boolean) => void;
   onDeleteManualItem: (id: string) => void;
   onSmartConsolidate: () => void;
   onClearSmartSnapshot: () => void;
@@ -57,8 +60,10 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
   consolidating,
   onSetStatus,
   onSetExtra,
+  onSetOnHand,
   onAddManualItem,
   onSetManualStatus,
+  onSetManualOnHand,
   onDeleteManualItem,
   onSmartConsolidate,
   onClearSmartSnapshot,
@@ -72,10 +77,13 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
   const [editingExtraKey, setEditingExtraKey] = useState<string | null>(null);
   const [extraAmountInput, setExtraAmountInput] = useState('');
   const [extraNoteInput, setExtraNoteInput] = useState('');
+  const [editingOnHandKey, setEditingOnHandKey] = useState<string | null>(null);
+  const [onHandInput, setOnHandInput] = useState('');
   const [copied, setCopied] = useState(false);
 
   const statuses = useMemo(() => groceryState?.statuses ?? {}, [groceryState?.statuses]);
   const extras = useMemo(() => groceryState?.extras ?? {}, [groceryState?.extras]);
+  const onHandMap = useMemo(() => groceryState?.onHand ?? {}, [groceryState?.onHand]);
   const manualItems = useMemo(() => groceryState?.manualItems ?? [], [groceryState?.manualItems]);
   const smartSnapshot = groceryState?.smartSnapshot;
   const isSmartActive = Boolean(smartSnapshot && smartSnapshot.items.length > 0);
@@ -115,6 +123,7 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
 
   const openExtraEditor = (key: string) => {
     const existing = extras[key];
+    setEditingOnHandKey(null);
     setEditingExtraKey(key);
     setExtraAmountInput(existing?.amountText ?? '');
     setExtraNoteInput(existing?.note ?? '');
@@ -129,6 +138,34 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
       onSetExtra(key, { amountText: amount, note: note || undefined });
     }
     setEditingExtraKey(null);
+  };
+
+  const openOnHandEditor = (key: string, currentOnHand?: string) => {
+    setEditingExtraKey(null);
+    setEditingOnHandKey(key);
+    setOnHandInput(currentOnHand ?? '');
+  };
+
+  const saveOnHandEditor = (
+    key: string,
+    grossQtyText: string,
+    isButter: boolean,
+    isManual = false
+  ) => {
+    const amt = onHandInput.trim();
+    if (!amt) {
+      if (isManual) onSetManualOnHand(key, null, false);
+      else onSetOnHand(key, null, false);
+      setEditingOnHandKey(null);
+      return;
+    }
+    const { coveredByOnHand } = computeRemainingFromText(grossQtyText, amt, isButter);
+    if (isManual) onSetManualOnHand(key, amt, coveredByOnHand);
+    else onSetOnHand(key, amt, coveredByOnHand);
+    if (coveredByOnHand) {
+      onNotify('Amount on hand covers the full total — marked as Have');
+    }
+    setEditingOnHandKey(null);
   };
 
   const handleAddManual = (e: React.FormEvent) => {
@@ -187,8 +224,11 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
     key: string;
     name: string;
     totalDisplay: string;
+    grossTotalDisplay?: string;
     recipeTotalDisplay?: string;
     extra?: GroceryExtraAdjustment;
+    onHandText?: string;
+    isButter?: boolean;
     dishNames: string[];
     breakdownLabels: string[];
     isShared: boolean;
@@ -197,7 +237,10 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
     if (mode === 'shopping' && status === 'have') return null;
 
     const isEditingExtra = editingExtraKey === opts.key;
+    const isEditingOnHand = editingOnHandKey === opts.key;
     const hasExtra = Boolean(opts.extra?.amountText?.trim());
+    const hasPartialOnHand = Boolean(opts.onHandText?.trim()) && status !== 'have';
+    const grossQty = opts.grossTotalDisplay ?? opts.totalDisplay;
 
     return (
       <div
@@ -251,7 +294,30 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
               >
                 {opts.name}
               </span>
-              <span className="grocery-qty mono">{opts.totalDisplay}</span>
+              <span
+                className="grocery-qty mono"
+                title={
+                  hasPartialOnHand
+                    ? `Total: ${grossQty} − Have: ${opts.onHandText} = Need: ${opts.totalDisplay}`
+                    : undefined
+                }
+              >
+                {opts.totalDisplay}
+              </span>
+              {hasPartialOnHand && (
+                <span
+                  className="pill"
+                  style={{
+                    background: 'var(--accent-sage-soft)',
+                    color: 'var(--accent-sage)',
+                    border: '1px solid rgba(47, 107, 79, 0.3)',
+                    fontWeight: 600,
+                  }}
+                  title={`Total needed: ${grossQty} (already have ${opts.onHandText})`}
+                >
+                  Have {opts.onHandText}
+                </span>
+              )}
               {hasExtra && (
                 <span
                   className="pill"
@@ -298,16 +364,83 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            className="btn btn-ghost"
-            style={{ padding: '3px 7px', fontSize: '0.7rem', flexShrink: 0 }}
-            onClick={() => (isEditingExtra ? setEditingExtraKey(null) : openExtraEditor(opts.key))}
-            title={hasExtra ? 'Edit extra amount' : 'Add extra quantity for a side use (e.g. extra butter for the table)'}
-          >
-            {hasExtra ? 'Edit Extra' : '+ Extra'}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+            {mode === 'pantry' && status !== 'have' && (
+              <button
+                type="button"
+                className="btn btn-ghost grocery-partial-btn"
+                onClick={() =>
+                  isEditingOnHand
+                    ? setEditingOnHandKey(null)
+                    : openOnHandEditor(opts.key, opts.onHandText)
+                }
+                title="Enter a partial amount you already have on hand to reduce the quantity needed"
+              >
+                {hasPartialOnHand ? `Edit Have` : 'Have some'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: '3px 7px', fontSize: '0.7rem', flexShrink: 0 }}
+              onClick={() => (isEditingExtra ? setEditingExtraKey(null) : openExtraEditor(opts.key))}
+              title={hasExtra ? 'Edit extra amount' : 'Add extra quantity for a side use (e.g. extra butter for the table)'}
+            >
+              {hasExtra ? 'Edit Extra' : '+ Extra'}
+            </button>
+          </div>
         </div>
+
+        {isEditingOnHand && (
+          <div className="grocery-onhand-editor">
+            <input
+              type="text"
+              value={onHandInput}
+              onChange={(e) => setOnHandInput(e.target.value)}
+              placeholder={`Amount on hand (of ${grossQty})`}
+              style={{ flex: '1 1 180px', padding: '4px 8px', fontSize: '0.76rem' }}
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  saveOnHandEditor(opts.key, grossQty, Boolean(opts.isButter));
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setEditingOnHandKey(null);
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '4px 9px', fontSize: '0.72rem' }}
+              onClick={() => saveOnHandEditor(opts.key, grossQty, Boolean(opts.isButter))}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ padding: '4px 9px', fontSize: '0.72rem' }}
+              onClick={() => setEditingOnHandKey(null)}
+            >
+              Cancel
+            </button>
+            {opts.onHandText && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ padding: '4px 7px', fontSize: '0.72rem', color: 'var(--status-crimson)' }}
+                onClick={() => {
+                  onSetOnHand(opts.key, null, false);
+                  setEditingOnHandKey(null);
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
 
         {isEditingExtra && (
           <div className="grocery-extra-editor">
@@ -317,10 +450,14 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
               onChange={(e) => setExtraAmountInput(e.target.value)}
               placeholder="Extra amount (e.g. 1 stick)"
               style={{ flex: '1 1 140px', padding: '4px 8px', fontSize: '0.76rem' }}
+              autoFocus
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   saveExtraEditor(opts.key);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setEditingExtraKey(null);
                 }
               }}
             />
@@ -334,6 +471,9 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   saveExtraEditor(opts.key);
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setEditingExtraKey(null);
                 }
               }}
             />
@@ -344,6 +484,14 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
               onClick={() => saveExtraEditor(opts.key)}
             >
               Save
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ padding: '4px 9px', fontSize: '0.72rem' }}
+              onClick={() => setEditingExtraKey(null)}
+            >
+              Cancel
             </button>
             {hasExtra && (
               <button
@@ -584,26 +732,36 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
           </div>
           <div className="grocery-list">
             {isSmartActive
-              ? visibleSmartShared.map((item) =>
-                  renderRow({
+              ? visibleSmartShared.map((item) => {
+                  const gross = formatSmartExtraDisplay(item.displayQuantity, extras[item.key]);
+                  const onHandText = onHandMap[item.key];
+                  const isButter = item.name.toLowerCase().includes('butter');
+                  const { remainingDisplay } = computeRemainingFromText(gross, onHandText, isButter);
+                  return renderRow({
                     key: item.key,
                     name: item.name,
-                    totalDisplay: formatSmartExtraDisplay(item.displayQuantity, extras[item.key]),
+                    totalDisplay: remainingDisplay,
+                    grossTotalDisplay: gross,
                     recipeTotalDisplay: item.displayQuantity,
                     extra: extras[item.key],
+                    onHandText,
+                    isButter,
                     dishNames: item.dishes,
                     breakdownLabels:
                       item.breakdown.length > 0 ? item.breakdown : item.dishes,
                     isShared: true,
-                  })
-                )
+                  });
+                })
               : visibleSharedLive.map((item) =>
                   renderRow({
                     key: item.key,
                     name: item.name,
                     totalDisplay: item.totalDisplay,
+                    grossTotalDisplay: item.grossTotalDisplay,
                     recipeTotalDisplay: item.recipeTotalDisplay,
                     extra: item.extra,
+                    onHandText: item.onHandText,
+                    isButter: item.canonicalKey === 'butter',
                     dishNames: item.breakdown.map((b) => b.dishName),
                     breakdownLabels: item.breakdown.map((b) => `${b.dishName}: ${b.rawLine}`),
                     isShared: true,
@@ -623,78 +781,177 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
             </span>
           </div>
           <div className="grocery-list">
-            {visibleManualItems.map((m) => (
-              <div
-                key={m.id}
-                className={`grocery-row ${m.status === 'have' ? 'is-have' : ''} ${
-                  m.status === 'bought' ? 'is-bought' : ''
-                }`}
-              >
-                <div className="grocery-row-main">
-                  {mode === 'shopping' ? (
-                    <button
-                      type="button"
-                      className={`dish-step-check ${m.status === 'bought' ? 'checked' : ''}`}
-                      style={
-                        m.status === 'bought'
-                          ? { background: 'var(--accent-sage)', borderColor: 'var(--accent-sage)' }
-                          : undefined
-                      }
-                      aria-label={m.status === 'bought' ? `Uncheck ${m.name}` : `Check off ${m.name}`}
-                      onClick={() => onSetManualStatus(m.id, m.status === 'bought' ? 'need' : 'bought')}
-                    >
-                      {m.status === 'bought' && <Check size={11} strokeWidth={3} />}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className={`grocery-have-btn ${m.status === 'have' ? 'active' : ''}`}
-                      onClick={() => onSetManualStatus(m.id, m.status === 'have' ? 'need' : 'have')}
-                    >
-                      <PackageCheck size={12} />
-                      {m.status === 'have' ? 'Have' : 'Have?'}
-                    </button>
-                  )}
+            {visibleManualItems.map((m) => {
+              const isButter = m.name.toLowerCase().includes('butter');
+              const remInfo = m.quantity
+                ? computeRemainingFromText(m.quantity, m.onHand, isButter)
+                : null;
+              const hasPartial = Boolean(m.onHand?.trim()) && m.status !== 'have';
+              const isEditingManualOnHand = editingOnHandKey === `manual:${m.id}`;
 
-                  <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                    <span
-                      className="grocery-item-name"
-                      style={{
-                        textDecoration:
-                          (mode === 'shopping' && m.status === 'bought') ||
-                          (mode === 'pantry' && m.status === 'have')
-                            ? 'line-through'
-                            : undefined,
-                      }}
-                    >
-                      {m.name}
-                    </span>
-                    {m.quantity && <span className="grocery-qty mono">{m.quantity}</span>}
-                    {m.note && (
-                      <span style={{ fontSize: '0.72rem', color: 'var(--ink-muted)' }}>
-                        {m.note}
-                      </span>
+              return (
+                <div
+                  key={m.id}
+                  className={`grocery-row ${m.status === 'have' ? 'is-have' : ''} ${
+                    m.status === 'bought' ? 'is-bought' : ''
+                  }`}
+                >
+                  <div className="grocery-row-main">
+                    {mode === 'shopping' ? (
+                      <button
+                        type="button"
+                        className={`dish-step-check ${m.status === 'bought' ? 'checked' : ''}`}
+                        style={
+                          m.status === 'bought'
+                            ? { background: 'var(--accent-sage)', borderColor: 'var(--accent-sage)' }
+                            : undefined
+                        }
+                        aria-label={m.status === 'bought' ? `Uncheck ${m.name}` : `Check off ${m.name}`}
+                        onClick={() => onSetManualStatus(m.id, m.status === 'bought' ? 'need' : 'bought')}
+                      >
+                        {m.status === 'bought' && <Check size={11} strokeWidth={3} />}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`grocery-have-btn ${m.status === 'have' ? 'active' : ''}`}
+                        onClick={() => onSetManualStatus(m.id, m.status === 'have' ? 'need' : 'have')}
+                      >
+                        <PackageCheck size={12} />
+                        {m.status === 'have' ? 'Have' : 'Have?'}
+                      </button>
                     )}
-                    {mode === 'pantry' && m.status === 'bought' && (
-                      <span className="pill" style={{ background: 'var(--accent-sage-soft)', color: 'var(--accent-sage)' }}>
-                        Bought
+
+                    <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                      <span
+                        className="grocery-item-name"
+                        style={{
+                          textDecoration:
+                            (mode === 'shopping' && m.status === 'bought') ||
+                            (mode === 'pantry' && m.status === 'have')
+                              ? 'line-through'
+                              : undefined,
+                        }}
+                      >
+                        {m.name}
                       </span>
-                    )}
+                      {m.quantity && (
+                        <span
+                          className="grocery-qty mono"
+                          title={
+                            hasPartial && remInfo
+                              ? `Total: ${m.quantity} − Have: ${m.onHand} = Need: ${remInfo.remainingDisplay}`
+                              : undefined
+                          }
+                        >
+                          {remInfo ? remInfo.remainingDisplay : m.quantity}
+                        </span>
+                      )}
+                      {hasPartial && (
+                        <span
+                          className="pill"
+                          style={{
+                            background: 'var(--accent-sage-soft)',
+                            color: 'var(--accent-sage)',
+                            border: '1px solid rgba(47, 107, 79, 0.3)',
+                            fontWeight: 600,
+                          }}
+                        >
+                          Have {m.onHand}
+                        </span>
+                      )}
+                      {m.note && (
+                        <span style={{ fontSize: '0.72rem', color: 'var(--ink-muted)' }}>
+                          {m.note}
+                        </span>
+                      )}
+                      {mode === 'pantry' && m.status === 'bought' && (
+                        <span className="pill" style={{ background: 'var(--accent-sage-soft)', color: 'var(--accent-sage)' }}>
+                          Bought
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                      {mode === 'pantry' && m.status !== 'have' && m.quantity && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost grocery-partial-btn"
+                          onClick={() =>
+                            isEditingManualOnHand
+                              ? setEditingOnHandKey(null)
+                              : openOnHandEditor(`manual:${m.id}`, m.onHand)
+                          }
+                        >
+                          {hasPartial ? 'Edit Have' : 'Have some'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ padding: '4px 6px', color: 'var(--ink-muted)', flexShrink: 0 }}
+                        onClick={() => onDeleteManualItem(m.id)}
+                        aria-label={`Remove ${m.name}`}
+                        title="Remove manual item"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    style={{ padding: '4px 6px', color: 'var(--ink-muted)', flexShrink: 0 }}
-                    onClick={() => onDeleteManualItem(m.id)}
-                    aria-label={`Remove ${m.name}`}
-                    title="Remove manual item"
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                  {isEditingManualOnHand && m.quantity && (
+                    <div className="grocery-onhand-editor">
+                      <input
+                        type="text"
+                        value={onHandInput}
+                        onChange={(e) => setOnHandInput(e.target.value)}
+                        placeholder={`Amount on hand (of ${m.quantity})`}
+                        style={{ flex: '1 1 180px', padding: '4px 8px', fontSize: '0.76rem' }}
+                        autoFocus
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            saveOnHandEditor(m.id, m.quantity!, isButter, true);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setEditingOnHandKey(null);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ padding: '4px 9px', fontSize: '0.72rem' }}
+                        onClick={() => saveOnHandEditor(m.id, m.quantity!, isButter, true)}
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '4px 9px', fontSize: '0.72rem' }}
+                        onClick={() => setEditingOnHandKey(null)}
+                      >
+                        Cancel
+                      </button>
+                      {m.onHand && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ padding: '4px 7px', fontSize: '0.72rem', color: 'var(--status-crimson)' }}
+                          onClick={() => {
+                            onSetManualOnHand(m.id, null, false);
+                            setEditingOnHandKey(null);
+                          }}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -719,18 +976,25 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
                   </span>
                 </div>
                 <div className="grocery-list">
-                  {visible.map((item) =>
-                    renderRow({
+                  {visible.map((item) => {
+                    const gross = formatSmartExtraDisplay(item.displayQuantity, extras[item.key]);
+                    const onHandText = onHandMap[item.key];
+                    const isButter = item.name.toLowerCase().includes('butter');
+                    const { remainingDisplay } = computeRemainingFromText(gross, onHandText, isButter);
+                    return renderRow({
                       key: item.key,
                       name: item.name,
-                      totalDisplay: formatSmartExtraDisplay(item.displayQuantity, extras[item.key]),
+                      totalDisplay: remainingDisplay,
+                      grossTotalDisplay: gross,
                       recipeTotalDisplay: item.displayQuantity,
                       extra: extras[item.key],
+                      onHandText,
+                      isButter,
                       dishNames: item.dishes,
                       breakdownLabels: item.breakdown,
                       isShared: false,
-                    })
-                  )}
+                    });
+                  })}
                 </div>
               </section>
             );
@@ -763,8 +1027,11 @@ export const GroceryListView: React.FC<GroceryListViewProps> = ({
                       key: item.key,
                       name: item.name,
                       totalDisplay: item.totalDisplay,
+                      grossTotalDisplay: item.grossTotalDisplay,
                       recipeTotalDisplay: item.recipeTotalDisplay,
                       extra: item.extra,
+                      onHandText: item.onHandText,
+                      isButter: item.canonicalKey === 'butter',
                       dishNames: item.dishNames,
                       breakdownLabels: item.breakdown.map((b) => b.rawLine),
                       isShared: false,

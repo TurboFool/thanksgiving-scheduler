@@ -5,6 +5,23 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.24.0] — 2026-12-20
+
+### Added
+- **Partial On-Hand ("Have Some") Pantry Deduction (`src/groceryList.ts`, `src/types.ts`, `src/components/GroceryListView.tsx`, `src/components/MobileCompanionView.tsx`, `src/App.tsx`, `src/index.css`)**:
+  - Added `Have some` inline editor in **Pantry Check** mode on shared, per-dish, and manual grocery items so you can enter how much you already have (e.g., `2 sticks` of butter or `1 cup` of broth).
+  - Deterministically subtracts compatible volume (`tsp`/`tbsp`/`cup`/`stick`/etc.), weight (`oz`/`lb`/`g`/`kg`), and count units from the total needed (including `+ Extra`), displays a **`Have <amount>`** pill alongside the reduced remaining quantity, and auto-marks the item **`Have`** when the pantry amount fully covers the total.
+  - Added `computeRemainingFromText()` so **Smart Consolidated** and **Manual** items support the same unit-aware deduction, and updated Copy/Print formatting (`formatGroceryListText`) to reflect remaining amounts and `[have ...]` notes.
+
+### Fixed
+- **`+ Extra` Editor Cancel Option (`src/components/GroceryListView.tsx`)**:
+  - Added an explicit **`Cancel`** button and `Escape` key handling to the inline `+ Extra` editor (and to the new `Have some` editor) so you can back out without saving changes.
+
+### Docs
+- Added **Auto-Sync & Versioned Rollback** to the roadmap in `PROJECT_OVERVIEW.md`.
+
+---
+
 ## [2.23.0] — 2026-12-20
 
 ### Added

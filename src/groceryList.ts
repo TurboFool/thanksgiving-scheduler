@@ -29,8 +29,11 @@ export interface ConsolidatedGroceryItem {
   canonicalKey: string;
   name: string;
   totalDisplay: string;
+  grossTotalDisplay: string;
   recipeTotalDisplay: string;
   extra?: GroceryExtraAdjustment;
+  onHandText?: string;
+  coveredByOnHand?: boolean;
   breakdown: GroceryBreakdownEntry[];
   dishNames: string[];
   isShared: boolean;
@@ -516,11 +519,94 @@ function formatAmountBucket(bucket: AmountBucket, isButter: boolean): string {
   return base || 'As needed';
 }
 
+function subtractParsedAmount(
+  bucket: AmountBucket,
+  onHandText: string
+): { subtracted: boolean; covered: boolean } {
+  const parsed = parseQuantityAndUnit(onHandText.trim());
+  if (parsed.qty === null || parsed.qty <= 0) {
+    return { subtracted: false, covered: false };
+  }
+
+  let subtracted = false;
+  if (
+    parsed.unitFamily === 'volume' &&
+    bucket.volumeTsp > 0 &&
+    VOLUME_UNITS[parsed.unit.toLowerCase()]
+  ) {
+    bucket.volumeTsp = Math.max(0, bucket.volumeTsp - parsed.qty * VOLUME_UNITS[parsed.unit.toLowerCase()].toTsp);
+    if (bucket.volumeTsp <= 0.05) bucket.volumeTsp = 0;
+    subtracted = true;
+  } else if (
+    parsed.unitFamily === 'weight' &&
+    bucket.weightOz > 0 &&
+    WEIGHT_UNITS[parsed.unit.toLowerCase()]
+  ) {
+    bucket.weightOz = Math.max(0, bucket.weightOz - parsed.qty * WEIGHT_UNITS[parsed.unit.toLowerCase()].toOz);
+    if (bucket.weightOz <= 0.05) bucket.weightOz = 0;
+    subtracted = true;
+  } else if (parsed.unitFamily === 'count' && bucket.counts.has(parsed.unit)) {
+    const rem = (bucket.counts.get(parsed.unit) ?? 0) - parsed.qty;
+    if (rem <= 0.01) bucket.counts.delete(parsed.unit);
+    else bucket.counts.set(parsed.unit, rem);
+    subtracted = true;
+  }
+
+  const remainingEmpty =
+    bucket.volumeTsp <= 0 &&
+    bucket.weightOz <= 0 &&
+    bucket.counts.size === 0 &&
+    bucket.extraTextParts.length === 0;
+
+  return { subtracted, covered: subtracted && remainingEmpty };
+}
+
+export function computeRemainingFromText(
+  baseQtyText: string,
+  onHandText?: string,
+  isButter = false
+): { remainingDisplay: string; coveredByOnHand: boolean } {
+  const trimmedBase = baseQtyText.trim();
+  const trimmedOnHand = onHandText?.trim();
+  if (!trimmedOnHand) {
+    return { remainingDisplay: trimmedBase, coveredByOnHand: false };
+  }
+  const parsedBase = parseQuantityAndUnit(trimmedBase);
+  if (parsedBase.qty === null || parsedBase.qty <= 0) {
+    return { remainingDisplay: trimmedBase, coveredByOnHand: false };
+  }
+  const bucket: AmountBucket = {
+    volumeTsp: 0,
+    weightOz: 0,
+    counts: new Map(),
+    unparsedCount: 0,
+    extraTextParts: [],
+  };
+  const added = addParsedAmount(bucket, parsedBase.qty, parsedBase.unit, parsedBase.unitFamily);
+  if (!added) {
+    return { remainingDisplay: trimmedBase, coveredByOnHand: false };
+  }
+  const { subtracted, covered } = subtractParsedAmount(bucket, trimmedOnHand);
+  if (!subtracted) {
+    return { remainingDisplay: trimmedBase, coveredByOnHand: false };
+  }
+  if (covered) {
+    return { remainingDisplay: '0 needed', coveredByOnHand: true };
+  }
+  return { remainingDisplay: formatAmountBucket(bucket, isButter), coveredByOnHand: false };
+}
+
 function computeTotals(
   entries: GroceryBreakdownEntry[],
   canonicalKey: string,
-  extra?: GroceryExtraAdjustment
-): { recipeTotalDisplay: string; totalDisplay: string } {
+  extra?: GroceryExtraAdjustment,
+  onHandText?: string
+): {
+  recipeTotalDisplay: string;
+  grossTotalDisplay: string;
+  totalDisplay: string;
+  coveredByOnHand: boolean;
+} {
   const isButter = canonicalKey === 'butter';
   const recipeBucket: AmountBucket = {
     volumeTsp: 0,
@@ -537,11 +623,7 @@ function computeTotals(
 
   const recipeTotalDisplay = formatAmountBucket(recipeBucket, isButter);
 
-  if (!extra?.amountText?.trim()) {
-    return { recipeTotalDisplay, totalDisplay: recipeTotalDisplay };
-  }
-
-  const combinedBucket: AmountBucket = {
+  const grossBucket: AmountBucket = {
     volumeTsp: recipeBucket.volumeTsp,
     weightOz: recipeBucket.weightOz,
     counts: new Map(recipeBucket.counts),
@@ -549,31 +631,72 @@ function computeTotals(
     extraTextParts: [],
   };
 
-  const extraTrimmed = extra.amountText.trim();
-  const parsedExtra = parseQuantityAndUnit(extraTrimmed);
-  const canMerge =
-    parsedExtra.qty !== null &&
-    ((parsedExtra.unitFamily === 'volume' &&
-      (combinedBucket.volumeTsp > 0 || (combinedBucket.weightOz === 0 && combinedBucket.counts.size === 0))) ||
-      (parsedExtra.unitFamily === 'weight' &&
-        (combinedBucket.weightOz > 0 || (combinedBucket.volumeTsp === 0 && combinedBucket.counts.size === 0))) ||
-      (parsedExtra.unitFamily === 'count' &&
-        (combinedBucket.counts.has(parsedExtra.unit) ||
-          (combinedBucket.volumeTsp === 0 && combinedBucket.weightOz === 0 && combinedBucket.counts.size === 0))));
+  let grossTotalDisplay = recipeTotalDisplay;
+  if (extra?.amountText?.trim()) {
+    const extraTrimmed = extra.amountText.trim();
+    const parsedExtra = parseQuantityAndUnit(extraTrimmed);
+    const canMerge =
+      parsedExtra.qty !== null &&
+      ((parsedExtra.unitFamily === 'volume' &&
+        (grossBucket.volumeTsp > 0 || (grossBucket.weightOz === 0 && grossBucket.counts.size === 0))) ||
+        (parsedExtra.unitFamily === 'weight' &&
+          (grossBucket.weightOz > 0 || (grossBucket.volumeTsp === 0 && grossBucket.counts.size === 0))) ||
+        (parsedExtra.unitFamily === 'count' &&
+          (grossBucket.counts.has(parsedExtra.unit) ||
+            (grossBucket.volumeTsp === 0 && grossBucket.weightOz === 0 && grossBucket.counts.size === 0))));
 
-  if (canMerge && addParsedAmount(combinedBucket, parsedExtra.qty, parsedExtra.unit, parsedExtra.unitFamily)) {
+    if (canMerge && addParsedAmount(grossBucket, parsedExtra.qty, parsedExtra.unit, parsedExtra.unitFamily)) {
+      grossTotalDisplay = formatAmountBucket(grossBucket, isButter);
+    } else {
+      grossBucket.extraTextParts.push(extraTrimmed);
+      grossTotalDisplay =
+        recipeTotalDisplay === 'As needed'
+          ? extraTrimmed
+          : `${recipeTotalDisplay} + ${extraTrimmed}`;
+    }
+  }
+
+  if (!onHandText?.trim()) {
     return {
       recipeTotalDisplay,
-      totalDisplay: formatAmountBucket(combinedBucket, isButter),
+      grossTotalDisplay,
+      totalDisplay: grossTotalDisplay,
+      coveredByOnHand: false,
+    };
+  }
+
+  const remBucket: AmountBucket = {
+    volumeTsp: grossBucket.volumeTsp,
+    weightOz: grossBucket.weightOz,
+    counts: new Map(grossBucket.counts),
+    unparsedCount: grossBucket.unparsedCount,
+    extraTextParts: [...grossBucket.extraTextParts],
+  };
+
+  const { subtracted, covered } = subtractParsedAmount(remBucket, onHandText);
+  if (!subtracted) {
+    return {
+      recipeTotalDisplay,
+      grossTotalDisplay,
+      totalDisplay: grossTotalDisplay,
+      coveredByOnHand: false,
+    };
+  }
+
+  if (covered) {
+    return {
+      recipeTotalDisplay,
+      grossTotalDisplay,
+      totalDisplay: '0 needed',
+      coveredByOnHand: true,
     };
   }
 
   return {
     recipeTotalDisplay,
-    totalDisplay:
-      recipeTotalDisplay === 'As needed'
-        ? extraTrimmed
-        : `${recipeTotalDisplay} + ${extraTrimmed}`,
+    grossTotalDisplay,
+    totalDisplay: formatAmountBucket(remBucket, isButter),
+    coveredByOnHand: false,
   };
 }
 
@@ -629,14 +752,19 @@ export function buildGroceryList(
     if (dishNames.length >= 2) {
       const key = `shared:${canonicalKey}`;
       const extra = groceryState?.extras[key];
-      const { recipeTotalDisplay, totalDisplay } = computeTotals(group.entries, canonicalKey, extra);
+      const onHandText = groceryState?.onHand?.[key];
+      const { recipeTotalDisplay, grossTotalDisplay, totalDisplay, coveredByOnHand } =
+        computeTotals(group.entries, canonicalKey, extra, onHandText);
       sharedItems.push({
         key,
         canonicalKey,
         name: group.displayName,
         totalDisplay,
+        grossTotalDisplay,
         recipeTotalDisplay,
         extra,
+        onHandText,
+        coveredByOnHand,
         breakdown: group.entries,
         dishNames,
         isShared: true,
@@ -645,15 +773,20 @@ export function buildGroceryList(
       const dishId = group.entries[0].dishId;
       const key = `dish:${dishId}:${canonicalKey}`;
       const extra = groceryState?.extras[key];
-      const { recipeTotalDisplay, totalDisplay } = computeTotals(group.entries, canonicalKey, extra);
+      const onHandText = groceryState?.onHand?.[key];
+      const { recipeTotalDisplay, grossTotalDisplay, totalDisplay, coveredByOnHand } =
+        computeTotals(group.entries, canonicalKey, extra, onHandText);
       const list = dishBuckets.get(dishId) ?? [];
       list.push({
         key,
         canonicalKey,
         name: group.displayName,
         totalDisplay,
+        grossTotalDisplay,
         recipeTotalDisplay,
         extra,
+        onHandText,
+        coveredByOnHand,
         breakdown: group.entries,
         dishNames,
         isShared: false,
@@ -715,6 +848,7 @@ export function formatGroceryListText(
 ): string {
   const statuses = groceryState?.statuses ?? {};
   const extras = groceryState?.extras ?? {};
+  const onHandMap = groceryState?.onHand ?? {};
   const manualItems = groceryState?.manualItems ?? [];
   const smartItems = groceryState?.smartSnapshot?.items;
 
@@ -736,9 +870,16 @@ export function formatGroceryListText(
       for (const i of shared) {
         const st = statuses[i.key] ?? 'need';
         const extra = extras[i.key];
-        const qty = formatSmartExtraDisplay(i.displayQuantity, extra);
+        const gross = formatSmartExtraDisplay(i.displayQuantity, extra);
+        const onHand = onHandMap[i.key];
+        const { remainingDisplay } = computeRemainingFromText(
+          gross,
+          onHand,
+          i.name.toLowerCase().includes('butter')
+        );
         const note = extra?.note ? ` (${extra.note})` : '';
-        lines.push(`  ${checkbox(st)} ${i.name} — ${qty}${note} [${i.dishes.join(', ')}]`);
+        const haveNote = onHand ? ` [have ${onHand}]` : '';
+        lines.push(`  ${checkbox(st)} ${i.name} — ${remainingDisplay}${note}${haveNote} [${i.dishes.join(', ')}]`);
       }
       lines.push('');
     }
@@ -755,9 +896,16 @@ export function formatGroceryListText(
       for (const i of items) {
         const st = statuses[i.key] ?? 'need';
         const extra = extras[i.key];
-        const qty = formatSmartExtraDisplay(i.displayQuantity, extra);
+        const gross = formatSmartExtraDisplay(i.displayQuantity, extra);
+        const onHand = onHandMap[i.key];
+        const { remainingDisplay } = computeRemainingFromText(
+          gross,
+          onHand,
+          i.name.toLowerCase().includes('butter')
+        );
         const note = extra?.note ? ` (${extra.note})` : '';
-        lines.push(`  ${checkbox(st)} ${i.name} — ${qty}${note}`);
+        const haveNote = onHand ? ` [have ${onHand}]` : '';
+        lines.push(`  ${checkbox(st)} ${i.name} — ${remainingDisplay}${note}${haveNote}`);
       }
       lines.push('');
     }
@@ -768,7 +916,8 @@ export function formatGroceryListText(
       for (const i of visibleShared) {
         const st = statuses[i.key] ?? 'need';
         const note = i.extra?.note ? ` (${i.extra.note})` : '';
-        lines.push(`  ${checkbox(st)} ${i.name} — ${i.totalDisplay}${note} [${i.dishNames.join(', ')}]`);
+        const haveNote = i.onHandText ? ` [have ${i.onHandText}]` : '';
+        lines.push(`  ${checkbox(st)} ${i.name} — ${i.totalDisplay}${note}${haveNote} [${i.dishNames.join(', ')}]`);
       }
       lines.push('');
     }
@@ -781,7 +930,8 @@ export function formatGroceryListText(
       for (const i of visible) {
         const st = statuses[i.key] ?? 'need';
         const note = i.extra?.note ? ` (${i.extra.note})` : '';
-        lines.push(`  ${checkbox(st)} ${i.name} — ${i.totalDisplay}${note}`);
+        const haveNote = i.onHandText ? ` [have ${i.onHandText}]` : '';
+        lines.push(`  ${checkbox(st)} ${i.name} — ${i.totalDisplay}${note}${haveNote}`);
       }
       lines.push('');
     }
@@ -791,9 +941,14 @@ export function formatGroceryListText(
   if (visibleManual.length > 0) {
     lines.push('MANUAL / EXTRA ITEMS');
     for (const m of visibleManual) {
-      const qty = m.quantity ? ` — ${m.quantity}` : '';
+      const qtyStr = m.quantity
+        ? computeRemainingFromText(m.quantity, m.onHand, m.name.toLowerCase().includes('butter'))
+            .remainingDisplay
+        : '';
+      const qty = qtyStr ? ` — ${qtyStr}` : '';
       const note = m.note ? ` (${m.note})` : '';
-      lines.push(`  ${checkbox(m.status)} ${m.name}${qty}${note}`);
+      const haveNote = m.onHand ? ` [have ${m.onHand}]` : '';
+      lines.push(`  ${checkbox(m.status)} ${m.name}${qty}${note}${haveNote}`);
     }
     lines.push('');
   }

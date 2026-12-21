@@ -78,8 +78,10 @@ interface MobileCompanionViewProps {
   onNotify: (msg: string) => void;
   onSetGroceryStatus: (key: string, status: GroceryItemStatus) => void;
   onSetGroceryExtra: (key: string, extra: GroceryExtraAdjustment | null) => void;
+  onSetGroceryOnHand: (key: string, amountText: string | null, autoMarkHave?: boolean) => void;
   onAddManualGrocery: (name: string, quantity?: string, note?: string) => void;
   onSetManualGroceryStatus: (id: string, status: GroceryItemStatus) => void;
+  onSetManualGroceryOnHand: (id: string, amountText: string | null, autoMarkHave?: boolean) => void;
   onDeleteManualGrocery: (id: string) => void;
   onSmartConsolidateGrocery: () => void;
   onClearSmartGrocerySnapshot: () => void;
@@ -145,8 +147,10 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
   onNotify,
   onSetGroceryStatus,
   onSetGroceryExtra,
+  onSetGroceryOnHand,
   onAddManualGrocery,
   onSetManualGroceryStatus,
+  onSetManualGroceryOnHand,
   onDeleteManualGrocery,
   onSmartConsolidateGrocery,
   onClearSmartGrocerySnapshot,
@@ -463,8 +467,10 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
             consolidating={groceryConsolidating}
             onSetStatus={onSetGroceryStatus}
             onSetExtra={onSetGroceryExtra}
+            onSetOnHand={onSetGroceryOnHand}
             onAddManualItem={onAddManualGrocery}
             onSetManualStatus={onSetManualGroceryStatus}
+            onSetManualOnHand={onSetManualGroceryOnHand}
             onDeleteManualItem={onDeleteManualGrocery}
             onSmartConsolidate={onSmartConsolidateGrocery}
             onClearSmartSnapshot={onClearSmartGrocerySnapshot}

@@ -2565,6 +2565,35 @@ textarea {
   border: 1px solid rgba(184, 134, 45, 0.35);
 }
 
+.grocery-onhand-editor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-sage-soft);
+  border: 1px solid rgba(47, 107, 79, 0.3);
+}
+
+.grocery-onhand-editor input {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.grocery-onhand-editor input:focus {
+  outline: none;
+  border-color: var(--accent-sage);
+}
+
+.grocery-partial-btn {
+  padding: 3px 7px;
+  font-size: 0.7rem;
+  color: var(--accent-sage);
+  flex-shrink: 0;
+}
+
 .grocery-missing-notice {
   flex-shrink: 0;
   display: flex;
