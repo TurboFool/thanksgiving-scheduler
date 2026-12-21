@@ -5,6 +5,20 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.22.0] — 2026-12-20
+
+### Added
+- **Meal Grocery List Workspace (`src/groceryList.ts`, `src/components/GroceryListView.tsx`, `src/types.ts`, `src/App.tsx`, `src/index.css`)**:
+  - Added a 4th tab in the right-pane switcher: **`Dish Board` | `Prep-Ahead` | `Grocery` | `Gantt`** with a live pending-to-buy count badge.
+  - Added a pure deterministic offline parser & unit consolidator (`buildGroceryList`, `parseIngredientLine`, `parseQuantityAndUnit`) that scales recipes by `portionMultiplier`, converts compatible volume (`tsp`/`tbsp`/`fl oz`/`cup`/`pint`/`quart`/`gal`/`ml`/`L`/`stick`), weight (`oz`/`lb`/`g`/`kg`), and count units, and automatically merges recurring ingredients (e.g., **Butter** shown as cups + sticks) under **Shared Ingredients** with per-dish breakdown chips while placing dish-specific items under each dish heading.
+  - Added **`Pantry Check` | `Shopping Mode`** toggle: mark on-hand items as `Have` in Pantry Check, then switch to Shopping Mode to hide `Have` items and check off items as `Bought` while you shop.
+  - Added inline **`+ Extra`** editors on every item to increase needed quantity for side uses (e.g., `+ 1 stick — for the table`) without losing the recipe breakdown, plus a quick **Add Manual Item** bar for unattached items (e.g., `Parmesan cheese — 1 wedge — optional topping`).
+  - Added **Copy** and **Print** support respecting the active mode (`formatGroceryListText`), plus sample ingredients (`DEFAULT_SAMPLE_INGREDIENTS` in `src/defaultData.ts`) attached automatically on **Load Sample Menu**.
+- **Optional Gemini Smart Consolidate (`src/gemini.ts`)**:
+  - Added `consolidateGroceryListWithGemini()` and a **Smart Consolidate** button in `GroceryListView` for tricky phrasing or extracting ingredients from dishes with raw notes only, with stale-snapshot detection (`sourceHash`) and one-click **Revert to Live List**.
+
+---
+
 ## [2.21.1] — 2026-12-20
 
 ### Fixed

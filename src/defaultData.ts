@@ -205,3 +205,64 @@ export const DEFAULT_STEPS: MealStep[] = [
     notes: 'Brush with melted garlic butter right before serving.',
   }),
 ];
+
+export const DEFAULT_SAMPLE_INGREDIENTS: Record<string, string[]> = {
+  'Cranberry Sauce': [
+    '12 oz fresh cranberries',
+    '1 cup granulated sugar',
+    '1 cup water',
+    '1 tbsp orange zest',
+    '1/2 tsp ground cinnamon',
+  ],
+  Turkey: [
+    '14 lb whole turkey',
+    '1/2 cup unsalted butter, softened',
+    '4 cloves garlic, minced',
+    '2 tbsp fresh thyme',
+    '2 tbsp kosher salt',
+    '1 tsp black pepper',
+    '1 lemon, halved',
+  ],
+  Gravy: [
+    '4 tbsp unsalted butter',
+    '1/4 cup all-purpose flour',
+    '3 cups chicken broth',
+    '1 tsp fresh thyme',
+    '1/2 tsp black pepper',
+    '1/2 tsp kosher salt',
+  ],
+  'Mashed Potatoes': [
+    '5 lb Yukon Gold potatoes',
+    '1/2 cup unsalted butter',
+    '1 cup heavy cream',
+    '2 cloves garlic, minced',
+    '1 1/2 tsp kosher salt',
+    '1/2 tsp black pepper',
+  ],
+  Stuffing: [
+    '1 lb cubed sourdough bread',
+    '6 tbsp unsalted butter',
+    '1 yellow onion, diced',
+    '3 stalks celery, diced',
+    '2 cups chicken broth',
+    '1 tbsp fresh thyme',
+    '1 tbsp fresh sage',
+    '1 tsp kosher salt',
+  ],
+  'Green Beans': [
+    '1 1/2 lb fresh green beans, trimmed',
+    '2 tbsp unsalted butter',
+    '1/2 cup heavy cream',
+    '10 oz cream of mushroom soup',
+    '2 cloves garlic, minced',
+    '1 1/2 cups crispy fried onions',
+    '1/2 tsp black pepper',
+  ],
+  Rolls: [
+    '12 dinner rolls',
+    '3 tbsp unsalted butter, melted',
+    '1 clove garlic, minced',
+    '1/4 tsp kosher salt',
+  ],
+};
+

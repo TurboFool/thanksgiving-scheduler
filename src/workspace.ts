@@ -7,7 +7,7 @@ import type {
   MealStep,
   ThymeLineWorkspace,
 } from './types';
-import { DEFAULT_APPLIANCES, DEFAULT_STEPS } from './defaultData';
+import { DEFAULT_APPLIANCES, DEFAULT_SAMPLE_INGREDIENTS, DEFAULT_STEPS } from './defaultData';
 
 export const WORKSPACE_STORAGE_KEY = 'thymeline_workspace_v1';
 export const SETTINGS_STORAGE_KEY = 'thymeline_settings_v1';
@@ -69,6 +69,9 @@ export function stepsToMealItems(steps: MealStep[]): MealItem[] {
       id: `item-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${idx + 1}`,
       name,
       course: inferCourseFromDish(name),
+      ingredients: DEFAULT_SAMPLE_INGREDIENTS[name]
+        ? [...DEFAULT_SAMPLE_INGREDIENTS[name]]
+        : undefined,
       rawNotes: notesSummary,
       convertedNotes: notesSummary,
       finishConstraint: anyAfter ? { mode: 'after_target' } : { mode: 'at_target' },

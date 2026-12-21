@@ -5,6 +5,7 @@ import type {
   MealItem,
   MealStep,
   ScheduledStep,
+  SmartConsolidatedGroceryItem,
   WeightUnit,
 } from './types';
 import { computeSchedule, formatTimeMin } from './scheduler';
@@ -1744,3 +1745,103 @@ Return ONLY a valid JSON array (empty array [] if none qualify):
     }));
 }
 
+export async function consolidateGroceryListWithGemini(
+  apiKey: string,
+  mealItems: MealItem[],
+  eventNotes?: string
+): Promise<SmartConsolidatedGroceryItem[]> {
+  if (mealItems.length === 0) return [];
+
+  const dishBlocks = mealItems
+    .map((it) => {
+      const mult = it.portionMultiplier && it.portionMultiplier > 0 ? it.portionMultiplier : 1;
+      const scaledIngs = (it.ingredients ?? []).map((l) => l.trim()).filter(Boolean);
+      const ingText =
+        scaledIngs.length > 0
+          ? scaleIngredients(scaledIngs, mult).map((l) => `  - ${l}`).join('\n')
+          : '';
+      const notesHint =
+        scaledIngs.length === 0
+          ? (it.convertedNotes || it.rawNotes || '').trim().slice(0, 500)
+          : '';
+      const multNote = Math.abs(mult - 1) > 1e-4 ? ` (${mult}x scale)` : '';
+      return `Dish: ${it.name}${multNote}\n${
+        ingText
+          ? `Ingredients:\n${ingText}`
+          : notesHint
+          ? `No structured ingredient list. Notes:\n${notesHint}`
+          : 'No ingredients or notes.'
+      }`;
+    })
+    .join('\n\n');
+
+  const prompt = `You are a practical grocery shopping assistant. Consolidate the ingredients across these dishes into ONE clean shopping list.
+${formatEventNotesSection(eventNotes)}
+${dishBlocks}
+
+Rules:
+1. Combine recurring/equivalent ingredients across 2+ dishes (e.g., "unsalted butter", "melted butter", "softened butter") into ONE single entry with "isShared": true, summing compatible units practically (e.g., "1 1/2 cups (3 sticks)").
+2. Keep ingredients used in only 1 dish with "isShared": false and "dishes": ["<Dish Name>"].
+3. If a dish lacks structured ingredients, infer only clearly mentioned ingredients from its Notes.
+4. Put human-readable per-dish breakdowns in "breakdown" (e.g., "Turkey: 1/2 cup softened", "Gravy: 4 tbsp").
+5. Omit plain tap water unless bottled/sparkling is specified.
+
+Return ONLY a valid JSON object:
+{
+  "items": [
+    {
+      "name": "Unsalted Butter",
+      "displayQuantity": "1 1/2 cups (3 sticks)",
+      "dishes": ["Turkey", "Gravy", "Mashed Potatoes"],
+      "breakdown": ["Turkey: 1/2 cup softened", "Gravy: 4 tbsp", "Mashed Potatoes: 1/2 cup"],
+      "isShared": true
+    }
+  ]
+}`;
+
+  const rawText = await callGeminiWithFallback(apiKey, {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.2,
+    },
+  });
+
+  const parsed = extractJsonObject<{ items?: unknown[] }>(rawText);
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+  const slugify = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'item';
+
+  const seenKeys = new Map<string, number>();
+  return rawItems
+    .filter((x): x is Record<string, unknown> => typeof x === 'object' && x !== null)
+    .map((x) => {
+      const name = String(x.name ?? '').trim();
+      const displayQuantity = String(x.displayQuantity ?? 'As needed').trim() || 'As needed';
+      const dishes = Array.isArray(x.dishes)
+        ? x.dishes.map((d) => String(d).trim()).filter(Boolean)
+        : [];
+      const breakdown = Array.isArray(x.breakdown)
+        ? x.breakdown.map((b) => String(b).trim()).filter(Boolean)
+        : [];
+      const isShared = Boolean(x.isShared) || dishes.length >= 2;
+      const baseKey = isShared
+        ? `smart:shared:${slugify(name)}`
+        : `smart:dish:${slugify(dishes[0] ?? 'other')}:${slugify(name)}`;
+      const dup = seenKeys.get(baseKey) ?? 0;
+      seenKeys.set(baseKey, dup + 1);
+      const key = dup === 0 ? baseKey : `${baseKey}-${dup + 1}`;
+      return {
+        key,
+        name: name || 'Ingredient',
+        displayQuantity,
+        dishes,
+        breakdown,
+        isShared,
+      };
+    })
+    .filter((x) => x.name.length > 0);
+}

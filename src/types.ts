@@ -165,6 +165,41 @@ export interface MealItem {
   updatedAt: number;
 }
 
+export type GroceryItemStatus = 'need' | 'have' | 'bought';
+
+export interface GroceryExtraAdjustment {
+  amountText: string;
+  note?: string;
+}
+
+export interface ManualGroceryItem {
+  id: string;
+  name: string;
+  quantity?: string;
+  note?: string;
+  status: GroceryItemStatus;
+}
+
+export interface SmartConsolidatedGroceryItem {
+  key: string;
+  name: string;
+  displayQuantity: string;
+  dishes: string[];
+  breakdown: string[];
+  isShared: boolean;
+}
+
+export interface EventGroceryState {
+  statuses: Record<string, GroceryItemStatus>;
+  extras: Record<string, GroceryExtraAdjustment>;
+  manualItems: ManualGroceryItem[];
+  smartSnapshot?: {
+    items: SmartConsolidatedGroceryItem[];
+    generatedAt: number;
+    sourceHash: string;
+  };
+}
+
 export interface MealEvent {
   id: string;
   name: string;
@@ -177,6 +212,7 @@ export interface MealEvent {
   simTimeOverridden?: boolean;
   mealItems: MealItem[];
   appliancesOverride?: Appliance[] | null;
+  groceryState?: EventGroceryState;
   updatedAt: number;
 }
 

@@ -51,6 +51,7 @@ thanksgiving-scheduler/
     ├── types.ts                # Core TypeScript interfaces (Appliance, MealItem, MealEvent, etc.)
     ├── scheduler.ts            # Deterministic backward/forward scheduler, preheat estimation & pull-up
     ├── prepAhead.ts            # Pure Prep-Ahead candidate heuristics & lead-time formatters
+    ├── groceryList.ts          # Pure offline ingredient parser, unit converter & consolidator
     ├── dishColors.ts           # Dish accent color palette and deterministic color lookup
     ├── defaultData.ts          # Default kitchen appliances (with preheat baselines) & sample menu
     ├── workspace.ts            # Multi-event workspace persistence & migration helpers
@@ -64,6 +65,7 @@ thanksgiving-scheduler/
     └── components/
         ├── DishBoard.tsx       # Default right-pane scrollable dish columns with synced timers/check-offs
         ├── PrepAheadView.tsx   # Pre-meal-day Prep-Ahead vertical dish lanes with lead-time filter
+        ├── GroceryListView.tsx # Consolidated grocery list with Pantry Check, Shopping Mode & extras
         ├── GanttTimeline.tsx   # Optional appliance-lane Gantt chart, SVG dependency arrows, NOW playhead
         ├── EventManagerModal.tsx # Browse, create, edit details/notes, duplicate & delete events
         ├── StepModal.tsx       # Add/edit/duplicate/delete cooking step modal

@@ -22,6 +22,7 @@ import {
   Refrigerator,
   RotateCcw,
   Settings,
+  ShoppingCart,
   SlidersHorizontal,
   Sparkles,
   StickyNote,
@@ -36,6 +37,8 @@ import {
 import type {
   Appliance,
   AppSettings,
+  GroceryExtraAdjustment,
+  GroceryItemStatus,
   MealEvent,
   MealItem,
   MealStep,
@@ -57,6 +60,7 @@ import {
 import { soundManager } from './audio';
 import { sendBrowserNotification, setBrowserNotificationsEnabled } from './notifications';
 import {
+  consolidateGroceryListWithGemini,
   reEvaluateEventWithGemini,
   suggestPrepAheadWithGemini,
   type NewPreheatStepProposal,
@@ -75,9 +79,11 @@ import {
   formatDaysBeforeShort,
   isPrepAheadCandidate,
 } from './prepAhead';
+import { buildGroceryList, getActiveGroceryKeys } from './groceryList';
 import { getDishColor, getDishColorByName } from './dishColors';
 import { DishBoard } from './components/DishBoard';
 import { PrepAheadView } from './components/PrepAheadView';
+import { GroceryListView } from './components/GroceryListView';
 import { GanttTimeline } from './components/GanttTimeline';
 import { StepModal } from './components/StepModal';
 import { MealItemModal } from './components/MealItemModal';
@@ -142,10 +148,10 @@ export function App() {
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [selectedDish, setSelectedDish] = useState<string | null>(null);
   const [hoveredDish, setHoveredDish] = useState<string | null>(null);
-  const [rightView, setRightView] = useState<'dishes' | 'prep' | 'gantt'>(() => {
+  const [rightView, setRightView] = useState<'dishes' | 'prep' | 'grocery' | 'gantt'>(() => {
     try {
       const saved = localStorage.getItem('thymeline_right_view_v1');
-      if (saved === 'gantt' || saved === 'prep') return saved;
+      if (saved === 'gantt' || saved === 'prep' || saved === 'grocery') return saved;
       return 'dishes';
     } catch {
       return 'dishes';
@@ -153,6 +159,7 @@ export function App() {
   });
   const [prepBannerExpanded, setPrepBannerExpanded] = useState<boolean>(true);
   const [prepSuggestLoading, setPrepSuggestLoading] = useState<boolean>(false);
+  const [groceryConsolidating, setGroceryConsolidating] = useState<boolean>(false);
   const [timersExpanded, setTimersExpanded] = useState<boolean>(true);
   const [completedExpanded, setCompletedExpanded] = useState<boolean>(false);
   const [showMoreMenu, setShowMoreMenu] = useState<boolean>(false);
@@ -1812,6 +1819,168 @@ export function App() {
     );
   }, [activeEvent.mealItems, schedule.steps, targetDinnerMin]);
 
+  const groceryList = useMemo(
+    () => buildGroceryList(orderedMealItems, activeEvent.groceryState),
+    [orderedMealItems, activeEvent.groceryState]
+  );
+
+  const groceryNeedCount = useMemo(() => {
+    const gs = activeEvent.groceryState;
+    const statuses = gs?.statuses ?? {};
+    let need = 0;
+    for (const key of getActiveGroceryKeys(groceryList, gs)) {
+      if ((statuses[key] ?? 'need') === 'need') need += 1;
+    }
+    for (const m of gs?.manualItems ?? []) {
+      if (m.status === 'need') need += 1;
+    }
+    return need;
+  }, [groceryList, activeEvent.groceryState]);
+
+  const setGroceryItemStatus = (key: string, status: GroceryItemStatus) => {
+    pushUndo('Update grocery item status');
+    updateActiveEvent((ev) => {
+      const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
+      const nextStatuses = { ...prev.statuses };
+      if (status === 'need') {
+        delete nextStatuses[key];
+      } else {
+        nextStatuses[key] = status;
+      }
+      return {
+        ...ev,
+        groceryState: { ...prev, statuses: nextStatuses },
+        updatedAt: Date.now(),
+      };
+    });
+  };
+
+  const setGroceryItemExtra = (key: string, extra: GroceryExtraAdjustment | null) => {
+    pushUndo(extra ? 'Add extra grocery quantity' : 'Clear extra grocery quantity');
+    updateActiveEvent((ev) => {
+      const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
+      const nextExtras = { ...prev.extras };
+      if (!extra || !extra.amountText.trim()) {
+        delete nextExtras[key];
+      } else {
+        nextExtras[key] = {
+          amountText: extra.amountText.trim(),
+          note: extra.note?.trim() || undefined,
+        };
+      }
+      return {
+        ...ev,
+        groceryState: { ...prev, extras: nextExtras },
+        updatedAt: Date.now(),
+      };
+    });
+  };
+
+  const addManualGroceryItem = (name: string, quantity?: string, note?: string) => {
+    pushUndo(`Add grocery item "${name}"`);
+    const newItem = {
+      id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: name.trim(),
+      quantity: quantity?.trim() || undefined,
+      note: note?.trim() || undefined,
+      status: 'need' as const,
+    };
+    updateActiveEvent((ev) => {
+      const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
+      return {
+        ...ev,
+        groceryState: { ...prev, manualItems: [...prev.manualItems, newItem] },
+        updatedAt: Date.now(),
+      };
+    });
+    showToast(`Added "${newItem.name}" to grocery list`);
+  };
+
+  const setManualGroceryItemStatus = (id: string, status: GroceryItemStatus) => {
+    pushUndo('Update manual grocery item');
+    updateActiveEvent((ev) => {
+      const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
+      return {
+        ...ev,
+        groceryState: {
+          ...prev,
+          manualItems: prev.manualItems.map((m) => (m.id === id ? { ...m, status } : m)),
+        },
+        updatedAt: Date.now(),
+      };
+    });
+  };
+
+  const deleteManualGroceryItem = (id: string) => {
+    pushUndo('Remove manual grocery item');
+    updateActiveEvent((ev) => {
+      const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
+      return {
+        ...ev,
+        groceryState: {
+          ...prev,
+          manualItems: prev.manualItems.filter((m) => m.id !== id),
+        },
+        updatedAt: Date.now(),
+      };
+    });
+  };
+
+  const handleSmartConsolidateGrocery = async () => {
+    if (!settings.geminiApiKey.trim()) {
+      showToast('Add a Gemini API key in Settings to use Smart Consolidate');
+      setShowSettingsModal(true);
+      return;
+    }
+    setGroceryConsolidating(true);
+    try {
+      const items = await consolidateGroceryListWithGemini(
+        settings.geminiApiKey,
+        orderedMealItems,
+        activeEvent.notes
+      );
+      if (items.length === 0) {
+        showToast('Gemini found no ingredients to consolidate');
+        return;
+      }
+      pushUndo('Smart consolidate grocery list');
+      const sourceHash = groceryList.sourceHash;
+      updateActiveEvent((ev) => {
+        const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
+        return {
+          ...ev,
+          groceryState: {
+            ...prev,
+            smartSnapshot: {
+              items,
+              generatedAt: Date.now(),
+              sourceHash,
+            },
+          },
+          updatedAt: Date.now(),
+        };
+      });
+      showToast(`Smart-consolidated ${items.length} grocery items`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Smart Consolidate failed');
+    } finally {
+      setGroceryConsolidating(false);
+    }
+  };
+
+  const clearSmartGrocerySnapshot = () => {
+    pushUndo('Revert to live grocery list');
+    updateActiveEvent((ev) => {
+      const prev = ev.groceryState ?? { statuses: {}, extras: {}, manualItems: [] };
+      return {
+        ...ev,
+        groceryState: { ...prev, smartSnapshot: undefined },
+        updatedAt: Date.now(),
+      };
+    });
+    showToast('Reverted to live offline grocery list');
+  };
+
   const delta = schedule.dinnerDeltaMin;
   const totalManualEdits = activeEvent.mealItems.reduce(
     (sum, it) => sum + it.manualChangeLog.length,
@@ -3189,6 +3358,18 @@ export function App() {
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={rightView === 'grocery'}
+                  className={`view-toggle-btn ${rightView === 'grocery' ? 'active' : ''}`}
+                  onClick={() => setRightView('grocery')}
+                >
+                  <ShoppingCart size={14} /> Grocery
+                  {groceryNeedCount > 0 && (
+                    <span className="view-toggle-badge">{groceryNeedCount}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={rightView === 'gantt'}
                   className={`view-toggle-btn ${rightView === 'gantt' ? 'active' : ''}`}
                   onClick={() => setRightView('gantt')}
@@ -3282,6 +3463,25 @@ export function App() {
                 onMoveAllCandidates={moveAllCandidatesToPrepAhead}
                 onUpdateDaysBefore={updateStepDaysBefore}
                 onSuggestPrepAhead={handleSuggestPrepAhead}
+              />
+            ) : rightView === 'grocery' ? (
+              <GroceryListView
+                eventName={activeEvent.name}
+                mealItems={orderedMealItems}
+                listResult={groceryList}
+                groceryState={activeEvent.groceryState}
+                dishColorMap={dishColorMap}
+                hasApiKey={Boolean(settings.geminiApiKey.trim())}
+                consolidating={groceryConsolidating}
+                onSetStatus={setGroceryItemStatus}
+                onSetExtra={setGroceryItemExtra}
+                onAddManualItem={addManualGroceryItem}
+                onSetManualStatus={setManualGroceryItemStatus}
+                onDeleteManualItem={deleteManualGroceryItem}
+                onSmartConsolidate={handleSmartConsolidateGrocery}
+                onClearSmartSnapshot={clearSmartGrocerySnapshot}
+                onEditDish={(item) => setEditingMealItem({ item, target: 'event' })}
+                onNotify={showToast}
               />
             ) : (
               <GanttTimeline
