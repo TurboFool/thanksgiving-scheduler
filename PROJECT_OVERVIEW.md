@@ -59,4 +59,16 @@ All scheduling and cascading math runs **100% locally and deterministically** in
 
 ## 6. Roadmap
 
-No active unstarted roadmap items at this time. (All previously tracked items—**Hideable Gantt Chart**, **Active Timers vs. Upcoming Split**, **Better Event Management & Event Notes**, and **Early-Start Pull-Up**—are complete; **Gantt Popout Window** was dropped after the optional right-pane toggle satisfied the goal.)
+### Planned
+- **Meal Grocery List**: Generate an event-level grocery list from the chosen recipes/dishes in the active meal (`MealItem.ingredients`, respecting `portionMultiplier` scaling):
+  - **Shared Ingredients Section**: Automatically combine recurring ingredients across dishes (e.g., butter, cinnamon, garlic) into a single consolidated total measurement, while keeping dish breakdown/sources clear.
+  - **Per-Dish Ingredient Sections**: Group non-shared, dish-specific ingredients under headings for each dish.
+  - **Pantry Check & Shopping Check-Off**: Structure items so you can first evaluate and mark what you already have on-hand in sufficient quantities, then check off remaining items as you shop.
+  - **Manual Entries**: Allow adding standalone items not tied to any specific dish (e.g., parmesan cheese as an optional topping).
+  - **Quantity Adjustments / Side-Use Extras**: Allow increasing the needed quantity of any ingredient beyond the recipe sum (e.g., extra butter for the table).
+- **Gemini Recipe Suggestions**: Add a recipe discovery & gap-filling flow inside the **Gemini** modal that evaluates the active event's current menu, appliances, and schedule:
+  - **Prompted or Proactive Suggestions**: Trigger via a direct prompt (e.g., *"suggest a vegetable-based side that is easy to make and won't complicate the current schedule"* or *"suggest a dish for a dietary limitation/preference"*) or let Gemini proactively identify menu gaps.
+  - **3–5 Schedule-Aware Options**: Return 3–5 concrete recipe suggestions designed to fit existing appliance/time constraints, with conversational follow-up replies to refine or iterate on the list.
+  - **One-Click Add to Meal**: Select one or more suggestions to add directly to the event's dish list, complete with a clear, full recipe (ingredients, instructions, and scheduled steps) and preferably an external recipe URL (`sourceUrl`).
+
+*(Previously tracked items—**Hideable Gantt Chart**, **Active Timers vs. Upcoming Split**, **Better Event Management & Event Notes**, and **Early-Start Pull-Up**—are complete; **Gantt Popout Window** was dropped after the optional right-pane toggle satisfied the goal.)*
