@@ -98,6 +98,8 @@ export interface MealStep {
   actualEndMin?: number;
   /** Epoch ms when remainingSec was captured during cloud push, used to compensate timer drift on pull */
   timerSyncedAt?: number;
+  /** Epoch ms when a running timed step is/was expected to reach 00:00 (prevents drift across tab sleep, reload & sync) */
+  timerEndAt?: number;
 }
 
 export type DishCourse =

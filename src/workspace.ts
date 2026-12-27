@@ -8,6 +8,7 @@ import type {
   ThymeLineWorkspace,
 } from './types';
 import { DEFAULT_APPLIANCES, DEFAULT_SAMPLE_INGREDIENTS, DEFAULT_STEPS } from './defaultData';
+import { getLiveRemainingSec } from './scheduler';
 
 export const WORKSPACE_STORAGE_KEY = 'thymeline_workspace_v1';
 export const SETTINGS_STORAGE_KEY = 'thymeline_settings_v1';
@@ -136,6 +137,8 @@ export function cloneItemForEvent(item: MealItem): MealItem {
     addedMin: 0,
     actualStartMin: undefined,
     actualEndMin: undefined,
+    timerEndAt: undefined,
+    timerSyncedAt: undefined,
   }));
 
   return {
@@ -146,6 +149,40 @@ export function cloneItemForEvent(item: MealItem): MealItem {
     manualChangeLog: [],
     updatedAt: now,
   };
+}
+
+/** Recomputes `remainingSec` on running timed steps from `timerEndAt` after reload/sleep */
+export function syncWorkspaceTimers(
+  ws: ThymeLineWorkspace,
+  nowMs = Date.now()
+): ThymeLineWorkspace {
+  let changed = false;
+  const events = ws.events.map((ev) => {
+    let evChanged = false;
+    const mealItems = ev.mealItems.map((it) => {
+      let itChanged = false;
+      const steps = it.steps.map((s) => {
+        if (
+          s.status === 'running' &&
+          s.requiresTimer !== false &&
+          typeof s.timerEndAt === 'number' &&
+          s.timerEndAt > 0
+        ) {
+          const nextSec = getLiveRemainingSec(s, nowMs);
+          if (nextSec !== s.remainingSec) {
+            changed = true;
+            evChanged = true;
+            itChanged = true;
+            return { ...s, remainingSec: nextSec };
+          }
+        }
+        return s;
+      });
+      return itChanged ? { ...it, steps } : it;
+    });
+    return evChanged ? { ...ev, mealItems } : ev;
+  });
+  return changed ? { ...ws, events } : ws;
 }
 
 export function createDefaultWorkspace(): ThymeLineWorkspace {
@@ -199,7 +236,7 @@ export function loadInitialWorkspace(): {
       const parsed = JSON.parse(rawWs) as ThymeLineWorkspace;
       if (parsed && Array.isArray(parsed.events) && parsed.events.length > 0) {
         return {
-          workspace: {
+          workspace: syncWorkspaceTimers({
             schemaVersion: parsed.schemaVersion ?? 1,
             syncVersion: parsed.syncVersion ?? 0,
             updatedAt: parsed.updatedAt ?? Date.now(),
@@ -209,7 +246,7 @@ export function loadInitialWorkspace(): {
             defaultAppliances: Array.isArray(parsed.defaultAppliances)
               ? parsed.defaultAppliances
               : DEFAULT_APPLIANCES,
-          },
+          }),
           settings,
         };
       }

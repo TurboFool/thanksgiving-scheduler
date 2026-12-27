@@ -3159,3 +3159,44 @@ textarea {
   font-size: 0.74rem;
   color: var(--ink-primary);
 }
+
+/* StepModal Live Timer & Start Time Editor */
+.live-timer-edit-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  gap: 8px;
+}
+
+.live-timer-edit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.live-timer-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.live-timer-edit-summary {
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+}
+
+.live-timer-drift-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--status-amber-soft);
+  border: 1px solid rgba(198, 125, 29, 0.35);
+  color: var(--ink-primary);
+}
+

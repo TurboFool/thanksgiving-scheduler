@@ -33,7 +33,7 @@ import {
   reviewScaledRecipeWithGemini,
   type ScaledRecipeReviewResult,
 } from '../gemini';
-import { formatDuration } from '../scheduler';
+import { computeRemainingSecFromStart, formatDuration, getLiveRemainingSec } from '../scheduler';
 import {
   estimateCookTimeForWeight,
   findPrimaryCookStep,
@@ -55,6 +55,8 @@ interface MealItemModalProps {
   allEventSteps: MealStep[];
   eventNotes?: string;
   apiKey: string;
+  nowMin?: number;
+  useSimulatedClock?: boolean;
   onOpenSettings: () => void;
   onSave: (item: MealItem) => void;
   onDelete?: (itemId: string) => void;
@@ -85,6 +87,8 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
   allEventSteps,
   eventNotes,
   apiKey,
+  nowMin,
+  useSimulatedClock,
   onOpenSettings,
   onSave,
   onDelete,
@@ -534,6 +538,34 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
     }
   };
 
+  const computeAdjustedTimerFields = (
+    s: MealStep,
+    nextDur: number
+  ): Pick<MealStep, 'remainingSec' | 'timerEndAt'> => {
+    if (s.status === 'pending') {
+      return { remainingSec: nextDur * 60, timerEndAt: undefined };
+    }
+    if ((s.status === 'running' || s.status === 'paused') && s.requiresTimer !== false && nextDur !== s.durationMin) {
+      const nowMs = Date.now();
+      const nowExactMin =
+        useSimulatedClock || nowMin === undefined
+          ? nowMin
+          : (() => {
+              const d = new Date();
+              return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
+            })();
+      const nextRemSec =
+        s.actualStartMin !== undefined && nowExactMin !== undefined
+          ? computeRemainingSecFromStart(s.actualStartMin, nextDur + (s.addedMin || 0), nowExactMin)
+          : Math.max(0, getLiveRemainingSec(s, nowMs) + (nextDur - s.durationMin) * 60);
+      return {
+        remainingSec: nextRemSec,
+        timerEndAt: s.status === 'running' ? nowMs + nextRemSec * 1000 : undefined,
+      };
+    }
+    return { remainingSec: s.remainingSec, timerEndAt: s.timerEndAt };
+  };
+
   const handleEstimateCookTime = () => {
     if (
       !primaryCookStep ||
@@ -550,7 +582,7 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
           ? {
               ...s,
               durationMin: estimatedCookMin,
-              remainingSec: s.status === 'pending' ? estimatedCookMin * 60 : s.remainingSec,
+              ...computeAdjustedTimerFields(s, estimatedCookMin),
             }
           : s
       )
@@ -575,7 +607,7 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
           return {
             ...s,
             durationMin: nextDur,
-            remainingSec: s.status === 'pending' ? nextDur * 60 : s.remainingSec,
+            ...computeAdjustedTimerFields(s, nextDur),
             slotsRequired: match.slotsRequired ?? s.slotsRequired,
             temperature: match.temperature ?? s.temperature,
           };
@@ -1621,6 +1653,8 @@ export const MealItemModal: React.FC<MealItemModalProps> = ({
           defaultDish={name.trim() || item?.name}
           allSteps={steps}
           appliances={appliances}
+          nowMin={nowMin}
+          useSimulatedClock={useSimulatedClock}
           onSave={(savedStep) => {
             setSteps((prev) =>
               prev.some((x) => x.id === savedStep.id)

@@ -5,6 +5,22 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.25.2] — 2026-12-27
+
+### Fixed
+- **Wall-Clock Timer Anchoring (`timerEndAt`) Across Tab Sleep, Reload & Sync (`src/types.ts`, `src/scheduler.ts`, `src/workspace.ts`, `src/sync.ts`, `src/syncMerge.ts`, `src/App.tsx`)**:
+  - Added `MealStep.timerEndAt` (epoch ms when a running timed step is expected to hit `00:00`) and pure helpers `getLiveRemainingSec` and `computeRemainingSecFromStart` so countdowns derive directly from wall-clock time instead of decrementing by `1` per tick.
+  - Added `syncWorkspaceTimers()` on `localStorage` load plus `visibilitychange` / `focus` wake-up resync in `App.tsx`, preventing backgrounded tabs, sleeping devices, or page reloads from stretching running bars beyond their planned duration.
+  - Upgraded cloud sync (`prepareWorkspaceForPush`, `hydrateWorkspaceAfterPull`) and 3-way merge (`mergeStep`) to preserve `timerEndAt` and prefer intentional timer shifts (`> 5s`) on concurrent running steps.
+  - Fixed unassigned running/paused untimed steps (`requiresTimer === false`) to compute end time from planned duration consistently with assigned steps, and cleared `timerEndAt`/`timerSyncedAt` on step/event/library duplication.
+- **Active-Step Duration, Start/End Time Editing & Live Timer Controls (`src/components/StepModal.tsx`, `src/components/MealItemModal.tsx`, `src/App.tsx`, `src/index.css`)**:
+  - Fixed `StepModal` resetting `remainingSec` to a full `dur * 60` countdown starting from now whenever `Expected Duration` was edited on a running/paused step. Changing duration or `Actual Start Time` now recalculates remaining time relative to `actualStartMin` (while raising the duration input max to `1440` min).
+  - Added a **Live Timer & Start Time** panel to `StepModal` for active steps (exposing `Actual Start Time`, `Time Remaining (min)`, projected start–end span, and a one-click drift alert button to **Sync to Start + Duration**), and hid `Manual Start Time` while a step is active.
+  - Fixed `commitInlineTimeEdit` on running/paused steps to recalculate `remainingSec` / `timerEndAt` when editing either start time or projected end time inline (and show accurate toast feedback).
+  - Updated `MealItemModal` (`handleEstimateCookTime`, `handleApplySuggestedStepUpdates`) to preserve elapsed cook time on active steps, and guarded both `handleSaveStep` and `handleSaveMealItem` against overwriting live ticking timers with stale modal snapshots.
+
+---
+
 ## [2.25.1] — 2026-12-21
 
 ### Fixed

@@ -1,12 +1,20 @@
 import React, { useState } from 'react';
-import { X, Trash2, Copy, Plus } from 'lucide-react';
+import { X, Trash2, Copy, Plus, Clock, AlertTriangle, RefreshCw } from 'lucide-react';
 import type { Appliance, MealStep, RelativeAnchor, RelativeDependency } from '../types';
+import {
+  computeRemainingSecFromStart,
+  formatDuration,
+  formatTimeMin,
+  getLiveRemainingSec,
+} from '../scheduler';
 
 interface StepModalProps {
   step: MealStep | null;
   defaultDish?: string;
   allSteps: MealStep[];
   appliances: Appliance[];
+  nowMin?: number;
+  useSimulatedClock?: boolean;
   onSave: (step: MealStep) => void;
   onDelete?: (id: string) => void;
   onDuplicate?: (step: MealStep) => void;
@@ -18,12 +26,15 @@ export const StepModal: React.FC<StepModalProps> = ({
   defaultDish,
   allSteps,
   appliances,
+  nowMin,
+  useSimulatedClock,
   onSave,
   onDelete,
   onDuplicate,
   onClose,
 }) => {
   const isNew = !step;
+  const isActiveStep = step?.status === 'running' || step?.status === 'paused';
   const [title, setTitle] = useState(step?.title ?? '');
   const [dish, setDish] = useState(step?.dish ?? defaultDish ?? '');
   const [durationMin, setDurationMin] = useState(step?.durationMin ?? 30);
@@ -42,6 +53,17 @@ export const StepModal: React.FC<StepModalProps> = ({
   const [mustFinishByDinner, setMustFinishByDinner] = useState(step?.mustFinishByDinner ?? true);
   const [requiresTimer, setRequiresTimer] = useState(step?.requiresTimer !== false);
   const [pinnedStartMin, setPinnedStartMin] = useState<number | undefined>(step?.pinnedStartMin);
+  const [initialLiveRemSec] = useState<number>(() =>
+    step ? getLiveRemainingSec(step, Date.now()) : 30 * 60
+  );
+  const [actualStartMin, setActualStartMin] = useState<number | undefined>(
+    step?.actualStartMin ?? (isActiveStep ? nowMin : undefined)
+  );
+  const [remainingMinInput, setRemainingMinInput] = useState<number>(
+    Math.max(0, Math.round(initialLiveRemSec / 60))
+  );
+  const [timerManuallyEdited, setTimerManuallyEdited] = useState<boolean>(false);
+  const [remainingManuallyEdited, setRemainingManuallyEdited] = useState<boolean>(false);
   const [canPrepEarly, setCanPrepEarly] = useState(step?.canPrepEarly ?? false);
   const [earlyPrepMinBefore, setEarlyPrepMinBefore] = useState<number>(
     step?.earlyPrepMinBefore ?? 30
@@ -89,6 +111,45 @@ export const StepModal: React.FC<StepModalProps> = ({
     return h * 60 + m;
   };
 
+  const getEffectiveNowExactMin = (): number | undefined => {
+    if (useSimulatedClock || nowMin === undefined) return nowMin;
+    const d = new Date();
+    return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
+  };
+
+  const handleDurationChange = (nextDur: number) => {
+    const prevDur = durationMin;
+    setDurationMin(nextDur);
+    if (isActiveStep && requiresTimer && !remainingManuallyEdited && nextDur > 0) {
+      const totalMin = Math.max(1, nextDur) + (step?.addedMin || 0);
+      if (actualStartMin !== undefined && nowMin !== undefined) {
+        const syncedSec = computeRemainingSecFromStart(actualStartMin, totalMin, nowMin);
+        setRemainingMinInput(Math.round(syncedSec / 60));
+      } else {
+        setRemainingMinInput((prev) => Math.max(0, prev + (nextDur - prevDur)));
+      }
+      setTimerManuallyEdited(true);
+    }
+  };
+
+  const handleActualStartChange = (nextStart: number | undefined) => {
+    setActualStartMin(nextStart);
+    setTimerManuallyEdited(true);
+    if (nextStart !== undefined && nowMin !== undefined && requiresTimer && !remainingManuallyEdited) {
+      const totalMin = Math.max(1, Number(durationMin) || 1) + (step?.addedMin || 0);
+      const syncedSec = computeRemainingSecFromStart(nextStart, totalMin, nowMin);
+      setRemainingMinInput(Math.round(syncedSec / 60));
+    }
+  };
+
+  const totalPlannedMin = Math.max(1, Number(durationMin) || 1) + (step?.addedMin || 0);
+  const expectedFromStartMin =
+    isActiveStep && requiresTimer && actualStartMin !== undefined && nowMin !== undefined
+      ? Math.round(computeRemainingSecFromStart(actualStartMin, totalPlannedMin, nowMin) / 60)
+      : undefined;
+  const hasTimerDrift =
+    expectedFromStartMin !== undefined && Math.abs(remainingMinInput - expectedFromStartMin) >= 2;
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
@@ -98,6 +159,50 @@ export const StepModal: React.FC<StepModalProps> = ({
       temperature.trim() !== ''
         ? Number(temperature)
         : undefined;
+
+    let nextRemainingSec: number;
+    let nextTimerEndAt: number | undefined;
+    let nextTimerSyncedAt: number | undefined;
+    let nextActualStartMin = step?.actualStartMin;
+    let nextPinnedStartMin = pinnedStartMin;
+
+    if (!isActiveStep) {
+      nextRemainingSec = step?.status === 'done' ? step.remainingSec : dur * 60;
+      nextTimerEndAt = undefined;
+      nextTimerSyncedAt = undefined;
+      nextActualStartMin = step?.actualStartMin;
+      nextPinnedStartMin = pinnedStartMin;
+    } else if (
+      !timerManuallyEdited &&
+      step &&
+      step.durationMin === dur &&
+      actualStartMin === (step.actualStartMin ?? nowMin) &&
+      (step.requiresTimer !== false) === requiresTimer
+    ) {
+      nextRemainingSec = step.remainingSec;
+      nextTimerEndAt = step.timerEndAt;
+      nextTimerSyncedAt = step.timerSyncedAt;
+      nextActualStartMin = step.actualStartMin;
+      nextPinnedStartMin = step.pinnedStartMin;
+    } else {
+      const effNow = getEffectiveNowExactMin();
+      if (!requiresTimer) {
+        nextRemainingSec = step?.remainingSec ?? dur * 60;
+      } else if (!remainingManuallyEdited && actualStartMin !== undefined && effNow !== undefined) {
+        nextRemainingSec = computeRemainingSecFromStart(
+          actualStartMin,
+          dur + (step?.addedMin || 0),
+          effNow
+        );
+      } else {
+        nextRemainingSec = Math.max(0, Math.round((Number(remainingMinInput) || 0) * 60));
+      }
+      nextTimerEndAt =
+        step?.status === 'running' && requiresTimer ? Date.now() + nextRemainingSec * 1000 : undefined;
+      nextTimerSyncedAt = undefined;
+      nextActualStartMin = actualStartMin;
+      nextPinnedStartMin = undefined;
+    }
 
     const saved: MealStep = {
       id: step?.id ?? `step-${Date.now()}`,
@@ -115,7 +220,7 @@ export const StepModal: React.FC<StepModalProps> = ({
       mustFinishByDinner,
       requiresTimer,
       finishConstraint: step?.finishConstraint,
-      pinnedStartMin,
+      pinnedStartMin: nextPinnedStartMin,
       canPrepEarly,
       earlyPrepMinBefore: canPrepEarly ? Math.max(0, Number(earlyPrepMinBefore) || 0) : undefined,
       earlyPrepMaxBefore: canPrepEarly ? Math.max(0, Number(earlyPrepMaxBefore) || 0) : undefined,
@@ -124,11 +229,12 @@ export const StepModal: React.FC<StepModalProps> = ({
       movedToPrepAhead: canPrepEarly && movedToPrepAhead ? true : undefined,
       notes: notes.trim() || undefined,
       status: step?.status ?? 'pending',
-      remainingSec:
-        step && step.durationMin === dur ? step.remainingSec : dur * 60,
+      remainingSec: nextRemainingSec,
       addedMin: step?.addedMin ?? 0,
-      actualStartMin: step?.actualStartMin,
+      actualStartMin: nextActualStartMin,
       actualEndMin: step?.actualEndMin,
+      timerEndAt: nextTimerEndAt,
+      timerSyncedAt: nextTimerSyncedAt,
     };
     onSave(saved);
   };
@@ -175,9 +281,9 @@ export const StepModal: React.FC<StepModalProps> = ({
                   id="step-duration"
                   type="number"
                   min={1}
-                  max={720}
+                  max={1440}
                   value={durationMin}
-                  onChange={(e) => setDurationMin(Number(e.target.value))}
+                  onChange={(e) => handleDurationChange(Number(e.target.value))}
                   required
                 />
               </div>
@@ -295,7 +401,10 @@ export const StepModal: React.FC<StepModalProps> = ({
                   <input
                     type="checkbox"
                     checked={requiresTimer}
-                    onChange={(e) => setRequiresTimer(e.target.checked)}
+                    onChange={(e) => {
+                      setRequiresTimer(e.target.checked);
+                      if (isActiveStep) setTimerManuallyEdited(true);
+                    }}
                   />
                   <span>
                     <strong>Needs Countdown Timer</strong>{' '}
@@ -306,31 +415,116 @@ export const StepModal: React.FC<StepModalProps> = ({
                 </label>
               </div>
 
-              {/* Manual Schedule Override */}
-              <div className="form-field">
-                <label htmlFor="step-pinned-start">
-                  Manual Start Time (optional, or drag on timeline)
-                </label>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <input
-                    id="step-pinned-start"
-                    type="time"
-                    value={pinnedStartMin !== undefined ? minToTimeInput(pinnedStartMin) : ''}
-                    onChange={(e) => setPinnedStartMin(timeInputToMin(e.target.value))}
-                    style={{ flex: 1 }}
-                  />
-                  {pinnedStartMin !== undefined && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      style={{ padding: '5px 8px', fontSize: '0.74rem' }}
-                      onClick={() => setPinnedStartMin(undefined)}
-                    >
-                      Auto
-                    </button>
-                  )}
+              {/* Active Step Live Timer Controls */}
+              {isActiveStep && (() => {
+                const effStart = actualStartMin ?? nowMin ?? 0;
+                const projEnd =
+                  requiresTimer && nowMin !== undefined
+                    ? Math.max(effStart + 1, nowMin + Math.max(1, remainingMinInput))
+                    : Math.max(effStart + totalPlannedMin, (nowMin ?? effStart) + 1);
+                return (
+                  <div className="form-field full live-timer-edit-card">
+                    <div className="live-timer-edit-header">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: '0.82rem' }}>
+                        <Clock size={14} color="var(--accent-sage)" />
+                        Live Timer &amp; Start Time
+                      </span>
+                      <span className={`pill ${step?.status === 'running' ? 'active' : 'mode'}`}>
+                        {step?.status === 'running' ? 'LIVE' : 'PAUSED'}
+                      </span>
+                    </div>
+
+                    <div className="live-timer-edit-grid">
+                      <div className="form-field">
+                        <label htmlFor="step-actual-start">Actual Start Time</label>
+                        <input
+                          id="step-actual-start"
+                          type="time"
+                          value={actualStartMin !== undefined ? minToTimeInput(actualStartMin) : ''}
+                          onChange={(e) => handleActualStartChange(timeInputToMin(e.target.value))}
+                        />
+                      </div>
+
+                      {requiresTimer && (
+                        <div className="form-field">
+                          <label htmlFor="step-remaining-min">Time Remaining (min)</label>
+                          <input
+                            id="step-remaining-min"
+                            type="number"
+                            min={0}
+                            max={1440}
+                            value={remainingMinInput}
+                            onChange={(e) => {
+                              setRemainingMinInput(Math.max(0, Number(e.target.value) || 0));
+                              setTimerManuallyEdited(true);
+                              setRemainingManuallyEdited(true);
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="live-timer-edit-summary mono">
+                      Projected: {formatTimeMin(effStart)}–{formatTimeMin(projEnd)} · Span{' '}
+                      {formatDuration(projEnd - effStart)}
+                    </div>
+
+                    {hasTimerDrift && expectedFromStartMin !== undefined && (
+                      <div className="live-timer-drift-alert">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.76rem' }}>
+                          <AlertTriangle size={13} style={{ flexShrink: 0 }} />
+                          <span>
+                            Countdown doesn&apos;t match {formatTimeMin(effStart)} +{' '}
+                            {formatDuration(totalPlannedMin)} ({formatDuration(expectedFromStartMin)} left).
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: '4px 8px', fontSize: '0.73rem', flexShrink: 0 }}
+                          onClick={() => {
+                            setRemainingMinInput(expectedFromStartMin);
+                            setTimerManuallyEdited(true);
+                            setRemainingManuallyEdited(false);
+                          }}
+                        >
+                          <RefreshCw size={12} />
+                          Sync to Start + {formatDuration(totalPlannedMin)} (
+                          {formatDuration(expectedFromStartMin)} left)
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Manual Schedule Override (Pending/Done steps only) */}
+              {!isActiveStep && (
+                <div className="form-field">
+                  <label htmlFor="step-pinned-start">
+                    Manual Start Time (optional, or drag on timeline)
+                  </label>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input
+                      id="step-pinned-start"
+                      type="time"
+                      value={pinnedStartMin !== undefined ? minToTimeInput(pinnedStartMin) : ''}
+                      onChange={(e) => setPinnedStartMin(timeInputToMin(e.target.value))}
+                      style={{ flex: 1 }}
+                    />
+                    {pinnedStartMin !== undefined && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '5px 8px', fontSize: '0.74rem' }}
+                        onClick={() => setPinnedStartMin(undefined)}
+                      >
+                        Auto
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* Early Prep & Preservation */}
               <div

@@ -301,24 +301,51 @@ function mergeStep(
   const stepLabel = `${dishName}: ${l.title || r.title}`;
 
   for (const key of keys) {
-    if (key === 'id' || key === 'timerSyncedAt') continue;
-    // Allow running remainingSec ticks to take the newer timestamp or yield to status transitions without flagging a conflict
+    if (key === 'id' || key === 'timerSyncedAt' || key === 'timerEndAt') continue;
+    // Allow running remainingSec ticks to take the newer timestamp or intentional shift, or yield to status transitions without flagging a conflict
     if (key === 'remainingSec') {
       const localStatusChanged = l.status !== b.status;
       const remoteStatusChanged = r.status !== b.status;
       if (l.status === 'running' && r.status === 'running') {
-        const lTime = l.timerSyncedAt ?? 0;
-        const rTime = r.timerSyncedAt ?? 0;
-        out[key] = lTime >= rTime ? l.remainingSec : r.remainingSec;
-        out.timerSyncedAt = lTime >= rTime ? l.timerSyncedAt : r.timerSyncedAt;
+        const lShifted =
+          typeof b.timerEndAt === 'number' &&
+          typeof l.timerEndAt === 'number' &&
+          Math.abs(l.timerEndAt - b.timerEndAt) > 5000;
+        const rShifted =
+          typeof b.timerEndAt === 'number' &&
+          typeof r.timerEndAt === 'number' &&
+          Math.abs(r.timerEndAt - b.timerEndAt) > 5000;
+        let pick: MealStep;
+        if (lShifted && !rShifted) {
+          pick = l;
+        } else if (rShifted && !lShifted) {
+          pick = r;
+        } else {
+          const lTime = l.timerSyncedAt ?? 0;
+          const rTime = r.timerSyncedAt ?? 0;
+          pick = lTime >= rTime ? l : r;
+        }
+        out[key] = pick.remainingSec;
+        if (pick.timerEndAt !== undefined) out.timerEndAt = pick.timerEndAt;
+        else delete out.timerEndAt;
+        if (pick.timerSyncedAt !== undefined) out.timerSyncedAt = pick.timerSyncedAt;
+        else delete out.timerSyncedAt;
         continue;
       }
       if (remoteStatusChanged && !localStatusChanged) {
         out[key] = r.remainingSec;
+        if (r.timerEndAt !== undefined) out.timerEndAt = r.timerEndAt;
+        else delete out.timerEndAt;
+        if (r.timerSyncedAt !== undefined) out.timerSyncedAt = r.timerSyncedAt;
+        else delete out.timerSyncedAt;
         continue;
       }
       if (localStatusChanged && !remoteStatusChanged) {
         out[key] = l.remainingSec;
+        if (l.timerEndAt !== undefined) out.timerEndAt = l.timerEndAt;
+        else delete out.timerEndAt;
+        if (l.timerSyncedAt !== undefined) out.timerSyncedAt = l.timerSyncedAt;
+        else delete out.timerSyncedAt;
         continue;
       }
     }
@@ -330,6 +357,10 @@ function mergeStep(
       'step',
       conflicts
     );
+  }
+
+  if (out.status !== 'running') {
+    delete out.timerEndAt;
   }
 
   return out as unknown as MealStep;

@@ -53,12 +53,14 @@ import { DEFAULT_APPLIANCES, DEFAULT_STEPS } from './defaultData';
 import {
   AMBIENT_TEMP_F,
   applianceNeedsPreheat,
+  computeRemainingSecFromStart,
   computeSchedule,
   estimatePreheatDurationMin,
   formatCountdownSec,
   formatDuration,
   formatTimeMin,
   getInitialPreheatDurationMin,
+  getLiveRemainingSec,
 } from './scheduler';
 import { soundManager } from './audio';
 import { sendBrowserNotification, setBrowserNotificationsEnabled } from './notifications';
@@ -117,6 +119,11 @@ import { registerServiceWorker } from './pwa';
 function getRealNowMin(): number {
   const d = new Date();
   return d.getHours() * 60 + d.getMinutes();
+}
+
+function getRealNowExactMin(): number {
+  const d = new Date();
+  return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60;
 }
 
 function minToTimeInput(min: number): string {
@@ -313,6 +320,7 @@ export function App() {
   }, [lastSyncedAt]);
 
   const warned5MinRef = useRef<Set<string>>(new Set());
+  const completedAlertedRef = useRef<Set<string>>(new Set());
   const dueAlertedRef = useRef<Set<string>>(new Set());
   const alarmTickRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
@@ -823,11 +831,11 @@ export function App() {
     };
   }, [isResizingSplit]);
 
-  // 1-second timer & alarm loop
+  // Wall-clock timer & alarm loop (stays accurate across background tab throttling and device sleep)
   useEffect(() => {
-    const interval = setInterval(() => {
+    const syncTick = (allowRepeatBell: boolean) => {
       setRealNowMin(getRealNowMin());
-      alarmTickRef.current += 1;
+      const nowMs = Date.now();
 
       setWorkspace((prev) => {
         const ev = prev.events.find((e) => e.id === prev.activeEventId) ?? prev.events[0];
@@ -840,13 +848,17 @@ export function App() {
           let itemChanged = false;
           const nextSteps = item.steps.map((s) => {
             if (s.status !== 'running' || s.requiresTimer === false) return s;
-            changed = true;
-            itemChanged = true;
-            const nextSec = s.remainingSec - 1;
+            const endAt =
+              typeof s.timerEndAt === 'number' && s.timerEndAt > 0
+                ? s.timerEndAt
+                : nowMs + s.remainingSec * 1000;
+            const nextSec = Math.round((endAt - nowMs) / 1000);
 
             if (
               settings.warningAt5Min &&
-              nextSec === 300 &&
+              s.remainingSec > 300 &&
+              nextSec <= 300 &&
+              nextSec > 0 &&
               !warned5MinRef.current.has(s.id)
             ) {
               warned5MinRef.current.add(s.id);
@@ -858,7 +870,8 @@ export function App() {
               });
             }
 
-            if (nextSec === 0) {
+            if (s.remainingSec > 0 && nextSec <= 0 && !completedAlertedRef.current.has(s.id)) {
+              completedAlertedRef.current.add(s.id);
               if (settings.soundEnabled) soundManager.playAlarmBell();
               if (settings.voiceEnabled) soundManager.speak(`${s.title} timer is complete!`);
               sendBrowserNotification(`Timer complete: ${s.title}`, {
@@ -868,7 +881,14 @@ export function App() {
               });
             }
 
-            const updated = { ...s, remainingSec: nextSec };
+            const updated =
+              nextSec !== s.remainingSec || endAt !== s.timerEndAt
+                ? { ...s, remainingSec: nextSec, timerEndAt: endAt }
+                : s;
+            if (updated !== s) {
+              changed = true;
+              itemChanged = true;
+            }
             newlyFinishedOrWarned.push(updated);
             return updated;
           });
@@ -876,7 +896,7 @@ export function App() {
           return itemChanged ? { ...item, steps: nextSteps } : item;
         });
 
-        if (alarmTickRef.current % 4 === 0 && settings.soundEnabled) {
+        if (allowRepeatBell && alarmTickRef.current % 4 === 0 && settings.soundEnabled) {
           const hasRinging = newlyFinishedOrWarned.some(
             (s) =>
               s.status === 'running' &&
@@ -895,9 +915,27 @@ export function App() {
           events: prev.events.map((e) => (e.id === ev.id ? { ...e, mealItems: nextItems } : e)),
         };
       });
+    };
+
+    const interval = setInterval(() => {
+      alarmTickRef.current += 1;
+      syncTick(true);
     }, 1000);
 
-    return () => clearInterval(interval);
+    const handleWakeSync = () => {
+      if (document.visibilityState === 'visible') {
+        syncTick(false);
+      }
+    };
+
+    window.addEventListener('focus', handleWakeSync);
+    document.addEventListener('visibilitychange', handleWakeSync);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', handleWakeSync);
+      document.removeEventListener('visibilitychange', handleWakeSync);
+    };
   }, [settings.soundEnabled, settings.voiceEnabled, settings.warningAt5Min, mutedAlarms]);
 
   const pushUndo = (label: string) => {
@@ -1089,6 +1127,8 @@ export function App() {
           addedMin: 0,
           actualStartMin: undefined,
           actualEndMin: undefined,
+          timerEndAt: undefined,
+          timerSyncedAt: undefined,
         })),
       }));
     }
@@ -1149,30 +1189,7 @@ export function App() {
     soundManager.unlock();
     pushUndo('Start timer');
     setTimersExpanded(true);
-    setMutedAlarms((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-    mutateEventSteps((s) =>
-      s.id === id
-        ? {
-            ...s,
-            status: 'running',
-            actualStartMin: s.actualStartMin ?? nowMin,
-            remainingSec: s.remainingSec > 0 ? s.remainingSec : s.durationMin * 60,
-          }
-        : s
-    );
-  };
-
-  const pauseStep = (id: string) => {
-    mutateEventSteps((s) => (s.id === id ? { ...s, status: 'paused' } : s));
-  };
-
-  const extendStep = (id: string, extraMin: number) => {
-    soundManager.unlock();
-    pushUndo(`Extend +${extraMin}m`);
+    const nowMs = Date.now();
     setMutedAlarms((prev) => {
       const next = new Set(prev);
       next.delete(id);
@@ -1180,17 +1197,63 @@ export function App() {
     });
     mutateEventSteps((s) => {
       if (s.id !== id) return s;
-      const baseSec = Math.max(0, s.remainingSec);
+      const remSec = s.remainingSec > 0 ? s.remainingSec : s.durationMin * 60;
+      completedAlertedRef.current.delete(id);
+      if (remSec > 300) warned5MinRef.current.delete(id);
+      return {
+        ...s,
+        status: 'running',
+        actualStartMin: s.actualStartMin ?? nowMin,
+        remainingSec: remSec,
+        timerEndAt: s.requiresTimer === false ? undefined : nowMs + remSec * 1000,
+      };
+    });
+  };
+
+  const pauseStep = (id: string) => {
+    const nowMs = Date.now();
+    mutateEventSteps((s) => {
+      if (s.id !== id) return s;
+      return {
+        ...s,
+        status: 'paused',
+        remainingSec: getLiveRemainingSec(s, nowMs),
+        timerEndAt: undefined,
+      };
+    });
+  };
+
+  const extendStep = (id: string, extraMin: number) => {
+    soundManager.unlock();
+    pushUndo(`Extend +${extraMin}m`);
+    const nowMs = Date.now();
+    setMutedAlarms((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    mutateEventSteps((s) => {
+      if (s.id !== id) return s;
+      const curSec = getLiveRemainingSec(s, nowMs);
+      const nextRemSec = Math.max(0, curSec) + extraMin * 60;
+      completedAlertedRef.current.delete(id);
+      if (nextRemSec > 300) warned5MinRef.current.delete(id);
       return {
         ...s,
         addedMin: (s.addedMin || 0) + extraMin,
-        remainingSec: baseSec + extraMin * 60,
+        remainingSec: nextRemSec,
+        timerEndAt:
+          s.status === 'running' && s.requiresTimer !== false
+            ? nowMs + nextRemSec * 1000
+            : undefined,
       };
     });
   };
 
   const completeStep = (id: string) => {
     pushUndo('Complete step');
+    completedAlertedRef.current.delete(id);
+    warned5MinRef.current.delete(id);
     mutateEventSteps((s) =>
       s.id === id
         ? {
@@ -1199,6 +1262,7 @@ export function App() {
             actualStartMin: s.actualStartMin ?? Math.max(0, nowMin - s.durationMin),
             actualEndMin: nowMin,
             remainingSec: 0,
+            timerEndAt: undefined,
           }
         : s
     );
@@ -1206,6 +1270,8 @@ export function App() {
 
   const reopenStep = (id: string) => {
     pushUndo('Reopen step');
+    completedAlertedRef.current.delete(id);
+    warned5MinRef.current.delete(id);
     mutateEventSteps((s) =>
       s.id === id
         ? {
@@ -1214,6 +1280,7 @@ export function App() {
             actualStartMin: undefined,
             actualEndMin: undefined,
             remainingSec: s.durationMin * 60,
+            timerEndAt: undefined,
             addedMin: 0,
           }
         : s
@@ -1223,6 +1290,9 @@ export function App() {
   const reopenAndExtendStep = (id: string, extraMin: number) => {
     soundManager.unlock();
     pushUndo(`Needs +${extraMin}m more`);
+    const nowMs = Date.now();
+    completedAlertedRef.current.delete(id);
+    if (extraMin * 60 > 300) warned5MinRef.current.delete(id);
     setMutedAlarms((prev) => {
       const next = new Set(prev);
       next.delete(id);
@@ -1236,6 +1306,7 @@ export function App() {
             actualStartMin: s.actualStartMin ?? Math.max(0, nowMin - s.durationMin),
             actualEndMin: undefined,
             remainingSec: extraMin * 60,
+            timerEndAt: s.requiresTimer === false ? undefined : nowMs + extraMin * 60 * 1000,
             addedMin: (s.addedMin || 0) + extraMin,
           }
         : s
@@ -1244,7 +1315,20 @@ export function App() {
   };
 
   const handleSaveStep = (saved: MealStep) => {
-    pushUndo(editingStep?.step ? 'Edit step' : 'Add step');
+    const orig = editingStep?.step;
+    pushUndo(orig ? 'Edit step' : 'Add step');
+    if (
+      orig &&
+      (saved.durationMin !== orig.durationMin ||
+        saved.actualStartMin !== orig.actualStartMin ||
+        saved.remainingSec !== orig.remainingSec ||
+        saved.timerEndAt !== orig.timerEndAt ||
+        saved.requiresTimer !== orig.requiresTimer) &&
+      saved.remainingSec > 0
+    ) {
+      completedAlertedRef.current.delete(saved.id);
+      if (saved.remainingSec > 300) warned5MinRef.current.delete(saved.id);
+    }
     updateActiveEvent((ev) => {
       // Check if step already exists in any MealItem
       const ownerItem = ev.mealItems.find((it) => it.steps.some((s) => s.id === saved.id));
@@ -1259,9 +1343,28 @@ export function App() {
                 saved.stepKind === 'preheat' && saved.durationMin !== s.durationMin
                   ? true
                   : s.preheatDurationManual;
+              let nextStep: MealStep = saved;
+              if (orig && (s.status === 'running' || s.status === 'paused')) {
+                const userEditedTimer =
+                  saved.durationMin !== orig.durationMin ||
+                  saved.actualStartMin !== orig.actualStartMin ||
+                  saved.remainingSec !== orig.remainingSec ||
+                  saved.timerEndAt !== orig.timerEndAt ||
+                  saved.requiresTimer !== orig.requiresTimer;
+                if (!userEditedTimer) {
+                  nextStep = {
+                    ...saved,
+                    status: s.status,
+                    remainingSec: s.remainingSec,
+                    timerEndAt: s.timerEndAt,
+                    timerSyncedAt: s.timerSyncedAt,
+                    actualStartMin: s.actualStartMin,
+                  };
+                }
+              }
               return manualPreheat !== undefined
-                ? { ...saved, preheatDurationManual: manualPreheat }
-                : saved;
+                ? { ...nextStep, preheatDurationManual: manualPreheat }
+                : nextStep;
             });
             const nextLog = it.aiProcessedAt
               ? [
@@ -1368,6 +1471,8 @@ export function App() {
       addedMin: 0,
       actualStartMin: undefined,
       actualEndMin: undefined,
+      timerEndAt: undefined,
+      timerSyncedAt: undefined,
     };
     updateActiveEvent((ev) => ({
       ...ev,
@@ -1402,6 +1507,78 @@ export function App() {
     setInlineTimeEdit(null);
     const parsedMin = timeInputToMin(value);
     const dur = Math.max(1, step.durationMin + (step.addedMin || 0));
+
+    if (step.status === 'running' || step.status === 'paused') {
+      if (field === 'start' && parsedMin === step.startMin) return;
+      if (field === 'end' && parsedMin === step.endMin) return;
+      const nowExactMin = settings.useSimulatedClock ? nowMin : getRealNowExactMin();
+      const nowMs = Date.now();
+      pushUndo(`Set "${step.title}" ${field} time`);
+
+      if (field === 'start') {
+        const nextRemSec = computeRemainingSecFromStart(parsedMin, dur, nowExactMin);
+        if (nextRemSec > 0) {
+          completedAlertedRef.current.delete(step.id);
+          if (nextRemSec > 300) warned5MinRef.current.delete(step.id);
+        }
+        mutateEventSteps((s) => {
+          if (s.id !== step.id) return s;
+          if (s.requiresTimer === false) {
+            return {
+              ...s,
+              actualStartMin: parsedMin,
+              pinnedStartMin: undefined,
+            };
+          }
+          return {
+            ...s,
+            actualStartMin: parsedMin,
+            pinnedStartMin: undefined,
+            remainingSec: nextRemSec,
+            timerEndAt: s.status === 'running' ? nowMs + nextRemSec * 1000 : undefined,
+          };
+        });
+        const projEnd =
+          step.requiresTimer === false
+            ? Math.max(parsedMin + dur, nowMin + 1)
+            : Math.max(parsedMin + 1, nowMin + Math.max(1, Math.ceil(nextRemSec / 60)));
+        showToast(
+          `Updated "${step.title}" to ${formatTimeMin(parsedMin)}–${formatTimeMin(projEnd)}`
+        );
+        return;
+      }
+
+      const startM = step.actualStartMin ?? nowMin;
+      if (step.requiresTimer === false) {
+        mutateEventSteps((s) =>
+          s.id === step.id
+            ? {
+                ...s,
+                durationMin: Math.max(1, parsedMin - startM),
+                addedMin: 0,
+              }
+            : s
+        );
+      } else {
+        const nextRemSec = Math.max(0, Math.round((parsedMin - nowExactMin) * 60));
+        if (nextRemSec > 0) {
+          completedAlertedRef.current.delete(step.id);
+          if (nextRemSec > 300) warned5MinRef.current.delete(step.id);
+        }
+        mutateEventSteps((s) =>
+          s.id === step.id
+            ? {
+                ...s,
+                remainingSec: nextRemSec,
+                timerEndAt: s.status === 'running' ? nowMs + nextRemSec * 1000 : undefined,
+              }
+            : s
+        );
+      }
+      showToast(`Updated "${step.title}" projected finish to ${formatTimeMin(parsedMin)}`);
+      return;
+    }
+
     const nextStartMin =
       field === 'start' ? parsedMin : Math.max(0, parsedMin - dur);
     if (nextStartMin === step.startMin && step.pinnedStartMin !== undefined) return;
@@ -1413,13 +1590,6 @@ export function App() {
           ...s,
           actualStartMin: nextStartMin,
           actualEndMin: nextStartMin + dur,
-        };
-      }
-      if (s.status === 'running' || s.status === 'paused') {
-        return {
-          ...s,
-          actualStartMin: nextStartMin,
-          pinnedStartMin: nextStartMin,
         };
       }
       return {
@@ -1877,15 +2047,48 @@ export function App() {
       return;
     }
 
+    const origStepsById = new Map((editingMealItem?.item?.steps ?? []).map((s) => [s.id, s]));
     const isUpdate = Boolean(editingMealItem?.item);
     pushUndo(isUpdate ? 'Update dish' : 'Add dish');
     updateActiveEvent((ev) => {
-      const exists = ev.mealItems.some((it) => it.id === saved.id);
+      const existingItem = ev.mealItems.find((it) => it.id === saved.id);
+      const mergedSaved: MealItem = existingItem
+        ? {
+            ...saved,
+            steps: saved.steps.map((ns) => {
+              const liveS = existingItem.steps.find((s) => s.id === ns.id);
+              const origStep = origStepsById.get(ns.id);
+              if (
+                liveS &&
+                origStep &&
+                (liveS.status === 'running' || liveS.status === 'paused') &&
+                ns.durationMin === origStep.durationMin &&
+                ns.actualStartMin === origStep.actualStartMin &&
+                ns.remainingSec === origStep.remainingSec &&
+                ns.timerEndAt === origStep.timerEndAt &&
+                ns.requiresTimer === origStep.requiresTimer &&
+                ns.status === origStep.status
+              ) {
+                return {
+                  ...ns,
+                  status: liveS.status,
+                  remainingSec: liveS.remainingSec,
+                  timerEndAt: liveS.timerEndAt,
+                  timerSyncedAt: liveS.timerSyncedAt,
+                  actualStartMin: liveS.actualStartMin,
+                  actualEndMin: liveS.actualEndMin,
+                  addedMin: liveS.addedMin,
+                };
+              }
+              return ns;
+            }),
+          }
+        : saved;
       return {
         ...ev,
-        mealItems: exists
-          ? ev.mealItems.map((it) => (it.id === saved.id ? saved : it))
-          : [...ev.mealItems, saved],
+        mealItems: existingItem
+          ? ev.mealItems.map((it) => (it.id === saved.id ? mergedSaved : it))
+          : [...ev.mealItems, mergedSaved],
       };
     });
     setEditingMealItem(null);
@@ -4123,6 +4326,8 @@ export function App() {
               : steps
           }
           appliances={appliances}
+          nowMin={nowMin}
+          useSimulatedClock={settings.useSimulatedClock}
           onSave={(saved) => {
             const ret = editingStep.returnToItem;
             if (ret?.target === 'library') {
@@ -4233,6 +4438,8 @@ export function App() {
                   addedMin: 0,
                   actualStartMin: undefined,
                   actualEndMin: undefined,
+                  timerEndAt: undefined,
+                  timerSyncedAt: undefined,
                 };
                 const updatedParent: MealItem = {
                   ...parent,
@@ -4291,6 +4498,8 @@ export function App() {
           allEventSteps={steps}
           eventNotes={editingMealItem.target === 'event' ? activeEvent.notes : undefined}
           apiKey={settings.geminiApiKey}
+          nowMin={nowMin}
+          useSimulatedClock={settings.useSimulatedClock}
           onOpenSettings={() => setShowSettingsModal(true)}
           onSave={handleSaveMealItem}
           onDelete={handleDeleteMealItem}

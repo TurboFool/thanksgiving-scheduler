@@ -597,9 +597,12 @@ export function computeSchedule(
         step.status === 'done'
           ? step.actualStartMin ?? idealStart.get(id)!
           : step.actualStartMin ?? nowMin;
+      const plannedDur = Math.max(1, step.durationMin + (step.addedMin || 0));
       const e =
         step.status === 'done'
           ? step.actualEndMin ?? s + Math.max(1, step.durationMin)
+          : step.requiresTimer === false
+          ? Math.max(s + plannedDur, nowMin + 1)
           : Math.max(s + 1, nowMin + Math.max(1, Math.ceil(step.remainingSec / 60)));
       liveStart.set(id, s);
       liveEnd.set(id, e);
@@ -1040,4 +1043,36 @@ export function formatCountdownSec(sec: number): string {
     return `${prefix}${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   }
   return `${prefix}${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+}
+
+/**
+ * Returns the live remaining seconds for a step, anchored to wall-clock `timerEndAt`
+ * when the step is a running timed step.
+ */
+export function getLiveRemainingSec(
+  step: Pick<MealStep, 'status' | 'requiresTimer' | 'remainingSec' | 'timerEndAt'>,
+  nowMs: number
+): number {
+  if (
+    step.status === 'running' &&
+    step.requiresTimer !== false &&
+    typeof step.timerEndAt === 'number' &&
+    step.timerEndAt > 0
+  ) {
+    return Math.round((step.timerEndAt - nowMs) / 1000);
+  }
+  return step.remainingSec;
+}
+
+/**
+ * Computes remaining seconds from an actual start time and total planned duration
+ * relative to the current clock time (in minutes from midnight, fractional seconds allowed).
+ */
+export function computeRemainingSecFromStart(
+  actualStartMin: number,
+  totalDurationMin: number,
+  nowExactMin: number
+): number {
+  const elapsedMin = Math.max(0, nowExactMin - actualStartMin);
+  return Math.max(0, Math.round((Math.max(1, totalDurationMin) - elapsedMin) * 60));
 }

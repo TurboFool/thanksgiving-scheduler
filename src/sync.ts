@@ -66,7 +66,7 @@ export function getDeviceLabel(): string {
   return window.innerWidth <= 768 ? 'Mobile Browser' : 'Desktop Browser';
 }
 
-/** Stamps `timerSyncedAt` on running timed steps so other devices can compensate elapsed seconds */
+/** Stamps `timerEndAt` and `timerSyncedAt` on running timed steps so other devices stay anchored to wall-clock time */
 export function prepareWorkspaceForPush(ws: ThymeLineWorkspace): ThymeLineWorkspace {
   const now = Date.now();
   let changed = false;
@@ -76,17 +76,23 @@ export function prepareWorkspaceForPush(ws: ThymeLineWorkspace): ThymeLineWorksp
       let itChanged = false;
       const steps = it.steps.map((s) => {
         if (s.status === 'running' && s.requiresTimer !== false) {
+          const endAt =
+            typeof s.timerEndAt === 'number' && s.timerEndAt > 0
+              ? s.timerEndAt
+              : now + s.remainingSec * 1000;
+          const remSec = Math.round((endAt - now) / 1000);
           changed = true;
           evChanged = true;
           itChanged = true;
-          return { ...s, timerSyncedAt: now };
+          return { ...s, remainingSec: remSec, timerEndAt: endAt, timerSyncedAt: now };
         }
-        if (s.timerSyncedAt !== undefined) {
+        if (s.timerSyncedAt !== undefined || s.timerEndAt !== undefined) {
           changed = true;
           evChanged = true;
           itChanged = true;
           const next = { ...s };
           delete next.timerSyncedAt;
+          delete next.timerEndAt;
           return next;
         }
         return s;
@@ -98,7 +104,7 @@ export function prepareWorkspaceForPush(ws: ThymeLineWorkspace): ThymeLineWorksp
   return changed ? { ...ws, events } : ws;
 }
 
-/** Compensates `remainingSec` on running timed steps based on elapsed time since `timerSyncedAt` */
+/** Compensates `remainingSec` on running timed steps using `timerEndAt` (or fallback `timerSyncedAt`) */
 export function hydrateWorkspaceAfterPull(ws: ThymeLineWorkspace): ThymeLineWorkspace {
   const now = Date.now();
   let changed = false;
@@ -107,21 +113,30 @@ export function hydrateWorkspaceAfterPull(ws: ThymeLineWorkspace): ThymeLineWork
     const mealItems = ev.mealItems.map((it) => {
       let itChanged = false;
       const steps = it.steps.map((s) => {
-        if (
-          s.status === 'running' &&
-          s.requiresTimer !== false &&
-          typeof s.timerSyncedAt === 'number' &&
-          s.timerSyncedAt > 0
-        ) {
-          const elapsedSec = Math.max(0, Math.round((now - s.timerSyncedAt) / 1000));
-          changed = true;
-          evChanged = true;
-          itChanged = true;
-          return {
-            ...s,
-            remainingSec: s.remainingSec - elapsedSec,
-            timerSyncedAt: now,
-          };
+        if (s.status === 'running' && s.requiresTimer !== false) {
+          if (typeof s.timerEndAt === 'number' && s.timerEndAt > 0) {
+            changed = true;
+            evChanged = true;
+            itChanged = true;
+            return {
+              ...s,
+              remainingSec: Math.round((s.timerEndAt - now) / 1000),
+              timerSyncedAt: now,
+            };
+          }
+          if (typeof s.timerSyncedAt === 'number' && s.timerSyncedAt > 0) {
+            const elapsedSec = Math.max(0, Math.round((now - s.timerSyncedAt) / 1000));
+            const nextRem = s.remainingSec - elapsedSec;
+            changed = true;
+            evChanged = true;
+            itChanged = true;
+            return {
+              ...s,
+              remainingSec: nextRem,
+              timerEndAt: now + nextRem * 1000,
+              timerSyncedAt: now,
+            };
+          }
         }
         return s;
       });
