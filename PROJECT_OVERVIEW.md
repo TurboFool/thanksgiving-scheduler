@@ -10,7 +10,7 @@ Cooking a large family or holiday meal involves tightly coupled constraints:
 - **Per-Item Finish Windows**: Dishes can target the main serve time, finish `X` minutes before (cooling/appetizers), use a flexible window (e.g., 30m–4h early for room-temp/reheatable items to free oven space), or run post-dinner.
 - **Appliance Capacity & Temperature Sharing**: Appliances have limited physical space (e.g., 2 oven racks, 4 stovetop burners) and shared chamber temperatures.
 - **Real-Time Schedule Slip & Cascading Timers**: Live countdown timers with audible & spoken voice alerts (**Test Bell** and **Test Voice**) cascade downstream and appliance-bound steps automatically.
-- **Gemini AI Reconciliation**: Per-item and cross-event Gemini (`gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.5-flash-lite` with 1.5s transient retry) respects logged manual edits (`manualChangeLog`), infers missing operating modes from notes, and explains mode/appliance trade-offs.
+- **Gemini AI Reconciliation**: Per-item and cross-event Gemini (`gemini-4-helium` → `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.5-flash-lite` with 1.5s transient retry) respects logged manual edits (`manualChangeLog`), infers missing operating modes from notes, and explains mode/appliance trade-offs.
 
 ---
 

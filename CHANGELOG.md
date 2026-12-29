@@ -5,6 +5,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.25.3] — 2026-12-29
+
+### Changed
+- **Gemini Primary Model (`src/gemini.ts`, `PROJECT_OVERVIEW.md`)**:
+  - Added `gemini-4-helium` as the first attempted model in `GEMINI_MODELS`, with `gemini-4-hydrogen` → `gemini-3.8-flash` → `gemini-3.5-flash-lite` retained as fallbacks.
+
+---
+
 ## [2.25.2] — 2026-12-27
 
 ### Fixed
