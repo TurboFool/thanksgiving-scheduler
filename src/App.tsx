@@ -39,6 +39,7 @@ import {
 import type {
   Appliance,
   AppSettings,
+  EventClockMode,
   GroceryExtraAdjustment,
   GroceryItemStatus,
   MealEvent,
@@ -51,19 +52,22 @@ import type {
 } from './types';
 import { DEFAULT_APPLIANCES, DEFAULT_STEPS } from './defaultData';
 import {
-  AMBIENT_TEMP_F,
-  applianceNeedsPreheat,
   computeRemainingSecFromStart,
   computeSchedule,
-  estimatePreheatDurationMin,
   formatCountdownSec,
   formatDuration,
   formatTimeMin,
-  getInitialPreheatDurationMin,
   getLiveRemainingSec,
+  isSystemPreheatItem,
+  PREHEAT_ITEM_NAME,
+  reconcileAutoPreheats,
 } from './scheduler';
 import { soundManager } from './audio';
-import { sendBrowserNotification, setBrowserNotificationsEnabled } from './notifications';
+import {
+  closeStepNotifications,
+  sendBrowserNotification,
+  setBrowserNotificationsEnabled,
+} from './notifications';
 import {
   consolidateGroceryListWithGemini,
   reEvaluateEventWithGemini,
@@ -92,6 +96,7 @@ import { DishBoard } from './components/DishBoard';
 import { PrepAheadView } from './components/PrepAheadView';
 import { GroceryListView } from './components/GroceryListView';
 import { MobileCompanionView, type CompanionTab } from './components/MobileCompanionView';
+import { InlineTimeRange } from './components/InlineTimeRange';
 import { GanttTimeline } from './components/GanttTimeline';
 import { StepModal } from './components/StepModal';
 import { MealItemModal } from './components/MealItemModal';
@@ -250,12 +255,6 @@ export function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showPrintPlanModal, setShowPrintPlanModal] = useState(false);
   const [eventModalMode, setEventModalMode] = useState<null | 'list' | 'edit-active'>(null);
-  const [inlineTimeEdit, setInlineTimeEdit] = useState<{
-    stepId: string;
-    field: 'start' | 'end';
-    value: string;
-  } | null>(null);
-  const [mutedAlarms, setMutedAlarms] = useState<Set<string>>(new Set());
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [scanAiAdvice, setScanAiAdvice] = useState<string | null>(null);
   const [scanAiLoading, setScanAiLoading] = useState(false);
@@ -308,6 +307,9 @@ export function App() {
   syncConflictRef.current = syncConflict;
   const lastChangeLabelRef = useRef<string | undefined>(undefined);
   const autoPushTimerRef = useRef<number | null>(null);
+  const urgentPushRef = useRef(false);
+  const pendingUrgentPushRef = useRef(false);
+  const reconciledEventIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     try {
@@ -334,6 +336,73 @@ export function App() {
       setToastMessage(null);
       toastTimerRef.current = null;
     }, 3200);
+  };
+
+  const reconcileAlarmsAfterRemoteSync = (
+    prevWs: ThymeLineWorkspace,
+    nextWs: ThymeLineWorkspace
+  ) => {
+    const prevEv = prevWs.events.find((e) => e.id === prevWs.activeEventId) ?? prevWs.events[0];
+    const nextEv =
+      nextWs.events.find((e) => e.id === (prevEv?.id ?? nextWs.activeEventId)) ?? nextWs.events[0];
+    const isUnmutedRinging = (s: MealStep) =>
+      s.status === 'running' &&
+      s.requiresTimer !== false &&
+      s.remainingSec <= 0 &&
+      !s.alarmMutedAt;
+
+    const nextStepMap = new Map<string, MealStep>();
+    if (nextEv) {
+      for (const it of nextEv.mealItems) {
+        for (const s of it.steps) {
+          nextStepMap.set(s.id, s);
+          if (
+            s.status === 'running' &&
+            s.requiresTimer !== false &&
+            s.remainingSec <= 0 &&
+            Boolean(s.alarmMutedAt)
+          ) {
+            completedAlertedRef.current.add(s.id);
+          }
+        }
+      }
+    }
+
+    if (prevEv) {
+      for (const it of prevEv.mealItems) {
+        for (const s of it.steps) {
+          if (!isUnmutedRinging(s)) continue;
+          const nextStep = nextStepMap.get(s.id);
+          if (!nextStep || !isUnmutedRinging(nextStep)) {
+            closeStepNotifications(s.id);
+          }
+        }
+      }
+    }
+
+    const anyStillRinging = Array.from(nextStepMap.values()).some(isUnmutedRinging);
+    if (!anyStillRinging) {
+      soundManager.stopAlarm();
+    }
+  };
+
+  const flushPendingUrgentPush = () => {
+    if (!pendingUrgentPushRef.current) return;
+    const passcode = settingsRef.current.syncPasscode.trim();
+    if (
+      !passcode ||
+      settingsRef.current.autoSyncEnabled === false ||
+      syncConflictRef.current ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      return;
+    }
+    pendingUrgentPushRef.current = false;
+    window.setTimeout(() => {
+      if (!syncInFlightRef.current && !syncConflictRef.current) {
+        void performCloudPush({ silent: true });
+      }
+    }, 0);
   };
 
   const recordCleanSync = (ws: ThymeLineWorkspace) => {
@@ -370,6 +439,7 @@ export function App() {
     setSyncStatus('syncing');
     setSyncError(null);
 
+    const prevWs = workspaceRef.current;
     const targetWs = opts?.overrideWorkspace ?? workspaceRef.current;
     const pushedLocalUpdatedAt = targetWs.updatedAt;
     const label = opts?.label ?? lastChangeLabelRef.current;
@@ -401,6 +471,7 @@ export function App() {
               syncVersion: retryRes.syncVersion,
               updatedAt: syncedAt,
             };
+            reconcileAlarmsAfterRemoteSync(prevWs, finalized);
             setWorkspace(finalized);
             recordCleanSync(finalized);
             lastChangeLabelRef.current = undefined;
@@ -472,6 +543,7 @@ export function App() {
       return { error: msg };
     } finally {
       syncInFlightRef.current = false;
+      flushPendingUrgentPush();
     }
   };
 
@@ -504,17 +576,29 @@ export function App() {
       const localDirty = local.updatedAt > lastSyncedAtRef.current && lastSyncedAtRef.current > 0;
 
       if (remoteVer > local.syncVersion) {
-        if (!localDirty && settingsRef.current.autoSyncEnabled !== false) {
-          // Safe auto-apply when local has no unpushed edits
+        const applyRemote = (target: ThymeLineWorkspace) => {
+          reconcileAlarmsAfterRemoteSync(local, target);
+          const nextActiveId = target.events.some((e) => e.id === local.activeEventId)
+            ? local.activeEventId
+            : target.activeEventId;
+          const nextEv = target.events.find((e) => e.id === nextActiveId) ?? target.events[0];
+          const stepStillExists = nextEv?.mealItems.some((it) =>
+            it.steps.some((s) => s.id === selectedStepId)
+          );
+          const dishStillExists = nextEv?.mealItems.some((it) => it.name === selectedDish);
           setWorkspace((prev) => ({
-            ...remote,
-            activeEventId: remote.events.some((e) => e.id === prev.activeEventId)
+            ...target,
+            activeEventId: target.events.some((e) => e.id === prev.activeEventId)
               ? prev.activeEventId
-              : remote.activeEventId,
+              : target.activeEventId,
           }));
-          recordCleanSync(remote);
-          setSelectedStepId(null);
-          setSelectedDish(null);
+          recordCleanSync(target);
+          if (!stepStillExists) setSelectedStepId(null);
+          if (!dishStillExists) setSelectedDish(null);
+        };
+
+        if (!localDirty && settingsRef.current.autoSyncEnabled !== false) {
+          applyRemote(remote);
           if (silent) {
             showToast(`Synced updates from cloud (v${remoteVer})`);
           }
@@ -522,15 +606,7 @@ export function App() {
         }
 
         if (!localDirty && !silent) {
-          setWorkspace((prev) => ({
-            ...remote,
-            activeEventId: remote.events.some((e) => e.id === prev.activeEventId)
-              ? prev.activeEventId
-              : remote.activeEventId,
-          }));
-          recordCleanSync(remote);
-          setSelectedStepId(null);
-          setSelectedDish(null);
+          applyRemote(remote);
           return { message: `Checked in cloud updates (v${remoteVer}).` };
         }
 
@@ -558,6 +634,7 @@ export function App() {
               syncVersion: pushRes.syncVersion,
               updatedAt: syncedAt,
             };
+            reconcileAlarmsAfterRemoteSync(local, finalized);
             setWorkspace(finalized);
             recordCleanSync(finalized);
             const msg = `Auto-merged with Cloud v${remoteVer} (saved v${pushRes.syncVersion})`;
@@ -603,6 +680,7 @@ export function App() {
       return { error: msg };
     } finally {
       syncInFlightRef.current = false;
+      flushPendingUrgentPush();
     }
   };
 
@@ -617,10 +695,18 @@ export function App() {
   );
 
   const steps = useMemo(() => flattenEventSteps(activeEvent), [activeEvent]);
+  const mutedAlarms = useMemo(
+    () => new Set(steps.filter((s) => Boolean(s.alarmMutedAt)).map((s) => s.id)),
+    [steps]
+  );
+  const autoPreheatsEnabled = activeEvent.autoPreheatsEnabled !== false;
+  const eventClockMode: EventClockMode =
+    activeEvent.clockMode ?? (settings.useSimulatedClock ? 'planning' : 'execution');
+  const useSimulatedClock = eventClockMode === 'planning';
 
   const targetDinnerMin = activeEvent.targetDinnerMin;
-  const isAutoSim = settings.useSimulatedClock && !activeEvent.simTimeOverridden;
-  const rawNowMin = settings.useSimulatedClock ? activeEvent.simulatedNowMin : realNowMin;
+  const isAutoSim = useSimulatedClock && !activeEvent.simTimeOverridden;
+  const rawNowMin = useSimulatedClock ? activeEvent.simulatedNowMin : realNowMin;
 
   // Persist workspace & settings to localStorage
   useEffect(() => {
@@ -646,10 +732,24 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.syncPasscode, autoSyncEnabled]);
 
-  // Debounced auto-push (~3s after edits) when Auto-Sync is enabled
+  const hasUrgentAlarmWatch = useMemo(
+    () =>
+      steps.some(
+        (s) =>
+          s.status === 'running' &&
+          s.requiresTimer !== false &&
+          !s.alarmMutedAt &&
+          s.remainingSec <= 10
+      ),
+    [steps]
+  );
+
+  // Debounced auto-push (~3s after edits, or 0ms for urgent alarm/timer actions) when Auto-Sync is enabled
   useEffect(() => {
     const passcode = settings.syncPasscode.trim();
     if (!passcode || !autoSyncEnabled) {
+      urgentPushRef.current = false;
+      pendingUrgentPushRef.current = false;
       if (autoPushTimerRef.current !== null) {
         window.clearTimeout(autoPushTimerRef.current);
         autoPushTimerRef.current = null;
@@ -662,16 +762,27 @@ export function App() {
       return;
     }
 
+    const isUrgent = urgentPushRef.current;
+    urgentPushRef.current = false;
+
+    if (isUrgent && syncInFlightRef.current) {
+      pendingUrgentPushRef.current = true;
+      return;
+    }
+
     if (syncStatus !== 'syncing') {
       setSyncStatus('pending');
     }
     if (autoPushTimerRef.current !== null) {
       window.clearTimeout(autoPushTimerRef.current);
     }
-    autoPushTimerRef.current = window.setTimeout(() => {
-      autoPushTimerRef.current = null;
-      void performCloudPush({ silent: true });
-    }, 3000);
+    autoPushTimerRef.current = window.setTimeout(
+      () => {
+        autoPushTimerRef.current = null;
+        void performCloudPush({ silent: true });
+      },
+      isUrgent ? 0 : 3000
+    );
 
     return () => {
       if (autoPushTimerRef.current !== null) {
@@ -682,7 +793,7 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace.updatedAt, settings.syncPasscode, autoSyncEnabled, hasUnsyncedChanges, syncConflict]);
 
-  // Focus, visibility, online/offline, and 30s lightweight meta poll
+  // Focus, visibility, online/offline, and adaptive meta poll (3s including background tabs while ringing/imminent, 30s visible-only otherwise)
   useEffect(() => {
     const passcode = settings.syncPasscode.trim();
     if (!passcode || !autoSyncEnabled) return;
@@ -706,8 +817,9 @@ export function App() {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
+    const pollIntervalMs = hasUrgentAlarmWatch ? 3_000 : 30_000;
     const pollId = window.setInterval(async () => {
-      if (document.visibilityState !== 'visible') return;
+      if (!hasUrgentAlarmWatch && document.visibilityState !== 'visible') return;
       if (syncInFlightRef.current || syncConflictRef.current) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       try {
@@ -718,7 +830,7 @@ export function App() {
       } catch {
         // Ignore transient polling failures
       }
-    }, 30_000);
+    }, pollIntervalMs);
 
     return () => {
       window.removeEventListener('focus', handleVisibleOrFocus);
@@ -728,55 +840,98 @@ export function App() {
       window.clearInterval(pollId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.syncPasscode, autoSyncEnabled]);
+  }, [settings.syncPasscode, autoSyncEnabled, hasUrgentAlarmWatch]);
 
-  // Helper to update the active event cleanly
-  const updateActiveEvent = (updater: (ev: MealEvent) => MealEvent) => {
+  // One-time preheat reconciliation per event when loaded/switched (upgrades older events seamlessly)
+  useEffect(() => {
+    const targetEventId = activeEvent.id;
+    if (reconciledEventIdsRef.current.has(targetEventId)) return;
+    reconciledEventIdsRef.current.add(targetEventId);
+    setWorkspace((prev) => {
+      const ev = prev.events.find((e) => e.id === targetEventId);
+      if (!ev || ev.autoPreheatsEnabled === false) return prev;
+      const apps = ev.appliancesOverride ?? prev.defaultAppliances;
+      const res = reconcileAutoPreheats(ev, apps, {
+        pullUpEarlyDependents: settingsRef.current.pullUpEarlyDependents !== false,
+      });
+      if (!res.changed) return prev;
+      const now = Date.now();
+      return {
+        ...prev,
+        updatedAt: now,
+        events: prev.events.map((e) => (e.id === ev.id ? { ...res.event, updatedAt: now } : e)),
+      };
+    });
+  }, [activeEvent.id]);
+
+  // Helper to update the active event cleanly (optionally running auto-preheat reconciliation)
+  const updateActiveEvent = (
+    updater: (ev: MealEvent) => MealEvent,
+    opts?: { reconcilePreheats?: boolean; forceResetSkips?: boolean }
+  ) => {
+    const now = Date.now();
+    const pullUp = settingsRef.current.pullUpEarlyDependents !== false;
     setWorkspace((prev) => ({
       ...prev,
-      updatedAt: Date.now(),
-      events: prev.events.map((ev) =>
-        ev.id === activeEvent.id ? { ...updater(ev), updatedAt: Date.now() } : ev
-      ),
+      updatedAt: now,
+      events: prev.events.map((ev) => {
+        if (ev.id !== activeEvent.id) return ev;
+        const updatedEv = updater(ev);
+        const reconciled = opts?.reconcilePreheats
+          ? reconcileAutoPreheats(
+              updatedEv,
+              updatedEv.appliancesOverride ?? prev.defaultAppliances,
+              {
+                pullUpEarlyDependents: pullUp,
+                forceResetSkips: opts.forceResetSkips,
+              }
+            ).event
+          : updatedEv;
+        return { ...reconciled, updatedAt: now };
+      }),
     }));
   };
 
   // Helper to mutate steps across activeEvent.mealItems (optionally logging manual edits)
   const mutateEventSteps = (
     stepUpdater: (step: MealStep, item: MealItem) => MealStep,
-    logSummary?: (item: MealItem) => string | null
+    logSummary?: (item: MealItem) => string | null,
+    opts?: { reconcilePreheats?: boolean }
   ) => {
-    updateActiveEvent((ev) => ({
-      ...ev,
-      mealItems: ev.mealItems.map((item) => {
-        let itemChanged = false;
-        const nextSteps = item.steps.map((s) => {
-          const updated = stepUpdater(s, item);
-          if (updated !== s) itemChanged = true;
-          return updated;
-        });
-        if (!itemChanged) return item;
-        const summary = logSummary ? logSummary(item) : null;
-        const nextLog =
-          summary && item.aiProcessedAt
-            ? [
-                ...item.manualChangeLog,
-                {
-                  id: `chg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-                  timestamp: Date.now(),
-                  field: 'step',
-                  summary,
-                },
-              ]
-            : item.manualChangeLog;
-        return {
-          ...item,
-          steps: nextSteps,
-          manualChangeLog: nextLog,
-          updatedAt: Date.now(),
-        };
+    updateActiveEvent(
+      (ev) => ({
+        ...ev,
+        mealItems: ev.mealItems.map((item) => {
+          let itemChanged = false;
+          const nextSteps = item.steps.map((s) => {
+            const updated = stepUpdater(s, item);
+            if (updated !== s) itemChanged = true;
+            return updated;
+          });
+          if (!itemChanged) return item;
+          const summary = logSummary ? logSummary(item) : null;
+          const nextLog =
+            summary && item.aiProcessedAt
+              ? [
+                  ...item.manualChangeLog,
+                  {
+                    id: `chg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                    timestamp: Date.now(),
+                    field: 'step',
+                    summary,
+                  },
+                ]
+              : item.manualChangeLog;
+          return {
+            ...item,
+            steps: nextSteps,
+            manualChangeLog: nextLog,
+            updatedAt: Date.now(),
+          };
+        }),
       }),
-    }));
+      opts
+    );
   };
 
   useEffect(() => {
@@ -870,7 +1025,12 @@ export function App() {
               });
             }
 
-            if (s.remainingSec > 0 && nextSec <= 0 && !completedAlertedRef.current.has(s.id)) {
+            if (
+              s.remainingSec > 0 &&
+              nextSec <= 0 &&
+              !s.alarmMutedAt &&
+              !completedAlertedRef.current.has(s.id)
+            ) {
               completedAlertedRef.current.add(s.id);
               if (settings.soundEnabled) soundManager.playAlarmBell();
               if (settings.voiceEnabled) soundManager.speak(`${s.title} timer is complete!`);
@@ -902,7 +1062,7 @@ export function App() {
               s.status === 'running' &&
               s.requiresTimer !== false &&
               s.remainingSec <= 0 &&
-              !mutedAlarms.has(s.id)
+              !s.alarmMutedAt
           );
           if (hasRinging) {
             soundManager.playAlarmBell();
@@ -936,7 +1096,7 @@ export function App() {
       window.removeEventListener('focus', handleWakeSync);
       document.removeEventListener('visibilitychange', handleWakeSync);
     };
-  }, [settings.soundEnabled, settings.voiceEnabled, settings.warningAt5Min, mutedAlarms]);
+  }, [settings.soundEnabled, settings.voiceEnabled, settings.warningAt5Min]);
 
   const pushUndo = (label: string) => {
     lastChangeLabelRef.current = label;
@@ -1048,6 +1208,8 @@ export function App() {
       name: data.name,
       date: data.date,
       notes: data.notes,
+      clockMode: 'planning',
+      autoPreheatsEnabled: true,
       targetDinnerMin: data.targetDinnerMin,
       simulatedNowMin: Math.max(0, data.targetDinnerMin - 240),
       mealItems: [],
@@ -1129,6 +1291,8 @@ export function App() {
           actualEndMin: undefined,
           timerEndAt: undefined,
           timerSyncedAt: undefined,
+          alarmMutedAt: undefined,
+          skipAutoPreheat: undefined,
         })),
       }));
     }
@@ -1138,6 +1302,8 @@ export function App() {
       name: options.name,
       date: options.date,
       notes: options.copyNotes ? options.notes : undefined,
+      clockMode: 'planning',
+      autoPreheatsEnabled: source.autoPreheatsEnabled ?? true,
       targetDinnerMin: options.targetDinnerMin,
       simulatedNowMin: source.simulatedNowMin,
       simTimeOverridden: false,
@@ -1184,17 +1350,71 @@ export function App() {
     showToast(`Deleted event "${target?.name ?? 'event'}"`);
   };
 
+  const stopAlarmIfNoOtherRinging = (excludeStepId: string) => {
+    const anotherRinging = steps.some(
+      (s) =>
+        s.id !== excludeStepId &&
+        s.status === 'running' &&
+        s.requiresTimer !== false &&
+        s.remainingSec <= 0 &&
+        !s.alarmMutedAt
+    );
+    if (!anotherRinging) {
+      soundManager.stopAlarm();
+    }
+  };
+
+  const setActiveEventClockMode = (mode: EventClockMode, silentToast = false) => {
+    if (eventClockMode === mode) return;
+    urgentPushRef.current = true;
+    lastChangeLabelRef.current =
+      mode === 'execution' ? 'Switch to Execution Mode' : 'Switch to Planning Mode';
+    updateActiveEvent((ev) => ({ ...ev, clockMode: mode }));
+    setSettings((s) => ({ ...s, useSimulatedClock: mode === 'planning' }));
+    if (!silentToast) {
+      showToast(
+        mode === 'execution'
+          ? 'Switched to Execution Mode (live clock · synced)'
+          : 'Switched to Planning Mode (simulated clock · synced)'
+      );
+    }
+  };
+
+  const muteAlarmStep = (stepId: string) => {
+    closeStepNotifications(stepId);
+    stopAlarmIfNoOtherRinging(stepId);
+    completedAlertedRef.current.add(stepId);
+    urgentPushRef.current = true;
+    lastChangeLabelRef.current = 'Silence alarm';
+    const mutedAt = Date.now();
+    mutateEventSteps((s) =>
+      s.id === stepId ? { ...s, alarmMutedAt: mutedAt } : s
+    );
+  };
+
+  const handleToggleAutoPreheats = () => {
+    const nextEnabled = !autoPreheatsEnabled;
+    pushUndo(nextEnabled ? 'Enable auto-preheats' : 'Disable auto-preheats');
+    updateActiveEvent(
+      (ev) => ({ ...ev, autoPreheatsEnabled: nextEnabled }),
+      { reconcilePreheats: true, forceResetSkips: nextEnabled }
+    );
+    showToast(
+      nextEnabled
+        ? 'Auto-Preheats enabled — syncing preheat steps'
+        : 'Auto-Preheats disabled — removed pending auto-preheats'
+    );
+  };
+
   // Step actions
   const startStep = (id: string) => {
     soundManager.unlock();
     pushUndo('Start timer');
     setTimersExpanded(true);
     const nowMs = Date.now();
-    setMutedAlarms((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
+    closeStepNotifications(id);
+    stopAlarmIfNoOtherRinging(id);
+    urgentPushRef.current = true;
     mutateEventSteps((s) => {
       if (s.id !== id) return s;
       const remSec = s.remainingSec > 0 ? s.remainingSec : s.durationMin * 60;
@@ -1206,12 +1426,17 @@ export function App() {
         actualStartMin: s.actualStartMin ?? nowMin,
         remainingSec: remSec,
         timerEndAt: s.requiresTimer === false ? undefined : nowMs + remSec * 1000,
+        alarmMutedAt: undefined,
       };
     });
   };
 
   const pauseStep = (id: string) => {
     const nowMs = Date.now();
+    closeStepNotifications(id);
+    stopAlarmIfNoOtherRinging(id);
+    urgentPushRef.current = true;
+    lastChangeLabelRef.current = 'Pause timer';
     mutateEventSteps((s) => {
       if (s.id !== id) return s;
       return {
@@ -1219,6 +1444,7 @@ export function App() {
         status: 'paused',
         remainingSec: getLiveRemainingSec(s, nowMs),
         timerEndAt: undefined,
+        alarmMutedAt: undefined,
       };
     });
   };
@@ -1227,11 +1453,9 @@ export function App() {
     soundManager.unlock();
     pushUndo(`Extend +${extraMin}m`);
     const nowMs = Date.now();
-    setMutedAlarms((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
+    closeStepNotifications(id);
+    stopAlarmIfNoOtherRinging(id);
+    urgentPushRef.current = true;
     mutateEventSteps((s) => {
       if (s.id !== id) return s;
       const curSec = getLiveRemainingSec(s, nowMs);
@@ -1246,6 +1470,7 @@ export function App() {
           s.status === 'running' && s.requiresTimer !== false
             ? nowMs + nextRemSec * 1000
             : undefined,
+        alarmMutedAt: undefined,
       };
     });
   };
@@ -1254,6 +1479,9 @@ export function App() {
     pushUndo('Complete step');
     completedAlertedRef.current.delete(id);
     warned5MinRef.current.delete(id);
+    closeStepNotifications(id);
+    stopAlarmIfNoOtherRinging(id);
+    urgentPushRef.current = true;
     mutateEventSteps((s) =>
       s.id === id
         ? {
@@ -1263,6 +1491,7 @@ export function App() {
             actualEndMin: nowMin,
             remainingSec: 0,
             timerEndAt: undefined,
+            alarmMutedAt: undefined,
           }
         : s
     );
@@ -1272,6 +1501,8 @@ export function App() {
     pushUndo('Reopen step');
     completedAlertedRef.current.delete(id);
     warned5MinRef.current.delete(id);
+    closeStepNotifications(id);
+    urgentPushRef.current = true;
     mutateEventSteps((s) =>
       s.id === id
         ? {
@@ -1281,6 +1512,7 @@ export function App() {
             actualEndMin: undefined,
             remainingSec: s.durationMin * 60,
             timerEndAt: undefined,
+            alarmMutedAt: undefined,
             addedMin: 0,
           }
         : s
@@ -1293,11 +1525,9 @@ export function App() {
     const nowMs = Date.now();
     completedAlertedRef.current.delete(id);
     if (extraMin * 60 > 300) warned5MinRef.current.delete(id);
-    setMutedAlarms((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
+    closeStepNotifications(id);
+    stopAlarmIfNoOtherRinging(id);
+    urgentPushRef.current = true;
     mutateEventSteps((s) =>
       s.id === id
         ? {
@@ -1307,6 +1537,7 @@ export function App() {
             actualEndMin: undefined,
             remainingSec: extraMin * 60,
             timerEndAt: s.requiresTimer === false ? undefined : nowMs + extraMin * 60 * 1000,
+            alarmMutedAt: undefined,
             addedMin: (s.addedMin || 0) + extraMin,
           }
         : s
@@ -1317,145 +1548,177 @@ export function App() {
   const handleSaveStep = (saved: MealStep) => {
     const orig = editingStep?.step;
     pushUndo(orig ? 'Edit step' : 'Add step');
+    const savedWithMeta: MealStep =
+      !orig && saved.stepKind === 'preheat' && saved.autoGeneratedPreheat === undefined
+        ? { ...saved, autoGeneratedPreheat: false }
+        : saved;
     if (
       orig &&
-      (saved.durationMin !== orig.durationMin ||
-        saved.actualStartMin !== orig.actualStartMin ||
-        saved.remainingSec !== orig.remainingSec ||
-        saved.timerEndAt !== orig.timerEndAt ||
-        saved.requiresTimer !== orig.requiresTimer) &&
-      saved.remainingSec > 0
+      (savedWithMeta.durationMin !== orig.durationMin ||
+        savedWithMeta.actualStartMin !== orig.actualStartMin ||
+        savedWithMeta.remainingSec !== orig.remainingSec ||
+        savedWithMeta.timerEndAt !== orig.timerEndAt ||
+        savedWithMeta.requiresTimer !== orig.requiresTimer) &&
+      savedWithMeta.remainingSec > 0
     ) {
-      completedAlertedRef.current.delete(saved.id);
-      if (saved.remainingSec > 300) warned5MinRef.current.delete(saved.id);
+      completedAlertedRef.current.delete(savedWithMeta.id);
+      if (savedWithMeta.remainingSec > 300) warned5MinRef.current.delete(savedWithMeta.id);
+      savedWithMeta.alarmMutedAt = undefined;
     }
-    updateActiveEvent((ev) => {
-      // Check if step already exists in any MealItem
-      const ownerItem = ev.mealItems.find((it) => it.steps.some((s) => s.id === saved.id));
-      if (ownerItem) {
-        return {
-          ...ev,
-          mealItems: ev.mealItems.map((it) => {
-            if (it.id !== ownerItem.id) return it;
-            const nextSteps = it.steps.map((s) => {
-              if (s.id !== saved.id) return s;
-              const manualPreheat =
-                saved.stepKind === 'preheat' && saved.durationMin !== s.durationMin
-                  ? true
-                  : s.preheatDurationManual;
-              let nextStep: MealStep = saved;
-              if (orig && (s.status === 'running' || s.status === 'paused')) {
-                const userEditedTimer =
-                  saved.durationMin !== orig.durationMin ||
-                  saved.actualStartMin !== orig.actualStartMin ||
-                  saved.remainingSec !== orig.remainingSec ||
-                  saved.timerEndAt !== orig.timerEndAt ||
-                  saved.requiresTimer !== orig.requiresTimer;
-                if (!userEditedTimer) {
-                  nextStep = {
-                    ...saved,
-                    status: s.status,
-                    remainingSec: s.remainingSec,
-                    timerEndAt: s.timerEndAt,
-                    timerSyncedAt: s.timerSyncedAt,
-                    actualStartMin: s.actualStartMin,
-                  };
+    updateActiveEvent(
+      (ev) => {
+        // Check if step already exists in any MealItem
+        const ownerItem = ev.mealItems.find((it) => it.steps.some((s) => s.id === savedWithMeta.id));
+        if (ownerItem) {
+          return {
+            ...ev,
+            mealItems: ev.mealItems.map((it) => {
+              if (it.id !== ownerItem.id) return it;
+              const nextSteps = it.steps.map((s) => {
+                if (s.id !== savedWithMeta.id) return s;
+                const manualPreheat =
+                  savedWithMeta.stepKind === 'preheat' && savedWithMeta.durationMin !== s.durationMin
+                    ? true
+                    : s.preheatDurationManual;
+                let nextStep: MealStep = savedWithMeta;
+                if (orig && (s.status === 'running' || s.status === 'paused')) {
+                  const userEditedTimer =
+                    savedWithMeta.durationMin !== orig.durationMin ||
+                    savedWithMeta.actualStartMin !== orig.actualStartMin ||
+                    savedWithMeta.remainingSec !== orig.remainingSec ||
+                    savedWithMeta.timerEndAt !== orig.timerEndAt ||
+                    savedWithMeta.requiresTimer !== orig.requiresTimer;
+                  if (!userEditedTimer) {
+                    nextStep = {
+                      ...savedWithMeta,
+                      status: s.status,
+                      remainingSec: s.remainingSec,
+                      timerEndAt: s.timerEndAt,
+                      timerSyncedAt: s.timerSyncedAt,
+                      alarmMutedAt: s.alarmMutedAt,
+                      actualStartMin: s.actualStartMin,
+                    };
+                  }
                 }
-              }
-              return manualPreheat !== undefined
-                ? { ...nextStep, preheatDurationManual: manualPreheat }
-                : nextStep;
-            });
-            const nextLog = it.aiProcessedAt
-              ? [
-                  ...it.manualChangeLog,
-                  {
-                    id: `chg-${Date.now()}`,
-                    timestamp: Date.now(),
-                    field: 'step:edited',
-                    summary: `Edited "${saved.title}" (${saved.durationMin}m${
-                      saved.temperature ? ` @ ${saved.temperature}°F` : ''
-                    })`,
-                  },
-                ]
-              : it.manualChangeLog;
-            return { ...it, steps: nextSteps, manualChangeLog: nextLog, updatedAt: Date.now() };
-          }),
-        };
-      }
+                return manualPreheat !== undefined
+                  ? { ...nextStep, preheatDurationManual: manualPreheat }
+                  : nextStep;
+              });
+              const nextLog = it.aiProcessedAt
+                ? [
+                    ...it.manualChangeLog,
+                    {
+                      id: `chg-${Date.now()}`,
+                      timestamp: Date.now(),
+                      field: 'step:edited',
+                      summary: `Edited "${savedWithMeta.title}" (${savedWithMeta.durationMin}m${
+                        savedWithMeta.temperature ? ` @ ${savedWithMeta.temperature}°F` : ''
+                      })`,
+                    },
+                  ]
+                : it.manualChangeLog;
+              return { ...it, steps: nextSteps, manualChangeLog: nextLog, updatedAt: Date.now() };
+            }),
+          };
+        }
 
-      // Otherwise attach to matching dish name or parentItemId, or create a new MealItem
-      const targetItem =
-        ev.mealItems.find((it) => it.id === editingStep?.parentItemId) ??
-        ev.mealItems.find((it) => it.name.toLowerCase() === saved.dish.toLowerCase());
+        // Otherwise attach to matching dish name or parentItemId, or create a new MealItem
+        const targetItem =
+          ev.mealItems.find((it) => it.id === editingStep?.parentItemId) ??
+          ev.mealItems.find((it) => it.name.toLowerCase() === savedWithMeta.dish.toLowerCase());
 
-      if (targetItem) {
+        if (targetItem) {
+          return {
+            ...ev,
+            mealItems: ev.mealItems.map((it) => {
+              if (it.id !== targetItem.id) return it;
+              const nextLog = it.aiProcessedAt
+                ? [
+                    ...it.manualChangeLog,
+                    {
+                      id: `chg-${Date.now()}`,
+                      timestamp: Date.now(),
+                      field: 'step:added',
+                      summary: `Added step "${savedWithMeta.title}" (${savedWithMeta.durationMin}m)`,
+                    },
+                  ]
+                : it.manualChangeLog;
+              return {
+                ...it,
+                steps: [...it.steps, { ...savedWithMeta, dish: it.name }],
+                manualChangeLog: nextLog,
+                updatedAt: Date.now(),
+              };
+            }),
+          };
+        }
+
+        const newItems = stepsToMealItems([savedWithMeta]);
         return {
           ...ev,
-          mealItems: ev.mealItems.map((it) => {
-            if (it.id !== targetItem.id) return it;
-            const nextLog = it.aiProcessedAt
-              ? [
-                  ...it.manualChangeLog,
-                  {
-                    id: `chg-${Date.now()}`,
-                    timestamp: Date.now(),
-                    field: 'step:added',
-                    summary: `Added step "${saved.title}" (${saved.durationMin}m)`,
-                  },
-                ]
-              : it.manualChangeLog;
-            return {
-              ...it,
-              steps: [...it.steps, { ...saved, dish: it.name }],
-              manualChangeLog: nextLog,
-              updatedAt: Date.now(),
-            };
-          }),
+          mealItems: [...ev.mealItems, ...newItems],
         };
-      }
-
-      const newItems = stepsToMealItems([saved]);
-      return {
-        ...ev,
-        mealItems: [...ev.mealItems, ...newItems],
-      };
-    });
+      },
+      { reconcilePreheats: true }
+    );
     setEditingStep(null);
   };
 
   const handleDeleteStep = (id: string) => {
     pushUndo('Delete step');
-    updateActiveEvent((ev) => ({
-      ...ev,
-      mealItems: ev.mealItems
-        .map((it) => {
-          const hadStep = it.steps.some((s) => s.id === id);
-          const removedStep = it.steps.find((s) => s.id === id);
-          const nextSteps = it.steps
-            .filter((s) => s.id !== id)
-            .map((s) => ({
-              ...s,
-              dependencies: s.dependencies.filter((d) => d !== id),
-              readyBeforeIds: s.readyBeforeIds.filter((d) => d !== id),
-              relativeDeps: s.relativeDeps?.filter((r) => r.stepId !== id),
-            }));
-          const nextLog =
-            hadStep && it.aiProcessedAt && removedStep
-              ? [
-                  ...it.manualChangeLog,
-                  {
-                    id: `chg-${Date.now()}`,
-                    timestamp: Date.now(),
-                    field: 'step:deleted',
-                    summary: `Deleted step "${removedStep.title}"`,
-                  },
-                ]
-              : it.manualChangeLog;
-          return { ...it, steps: nextSteps, manualChangeLog: nextLog };
-        })
-        .filter((it) => it.steps.length > 0 || it.rawNotes || it.convertedNotes),
-    }));
+    closeStepNotifications(id);
+    stopAlarmIfNoOtherRinging(id);
+    updateActiveEvent(
+      (ev) => {
+        const deletedStep = ev.mealItems
+          .flatMap((it) => it.steps)
+          .find((s) => s.id === id);
+        const deletedIsPreheat = deletedStep?.stepKind === 'preheat';
+
+        return {
+          ...ev,
+          mealItems: ev.mealItems
+            .map((it) => {
+              const hadStep = it.steps.some((s) => s.id === id);
+              const removedStep = it.steps.find((s) => s.id === id);
+              const nextSteps = it.steps
+                .filter((s) => s.id !== id)
+                .map((s) => {
+                  const dependedOnDeleted = s.dependencies.includes(id);
+                  return {
+                    ...s,
+                    ...(deletedIsPreheat && dependedOnDeleted && s.stepKind !== 'preheat'
+                      ? { skipAutoPreheat: true }
+                      : {}),
+                    dependencies: s.dependencies.filter((d) => d !== id),
+                    readyBeforeIds: s.readyBeforeIds.filter((d) => d !== id),
+                    relativeDeps: s.relativeDeps?.filter((r) => r.stepId !== id),
+                  };
+                });
+              const nextLog =
+                hadStep && it.aiProcessedAt && removedStep
+                  ? [
+                      ...it.manualChangeLog,
+                      {
+                        id: `chg-${Date.now()}`,
+                        timestamp: Date.now(),
+                        field: 'step:deleted',
+                        summary: `Deleted step "${removedStep.title}"`,
+                      },
+                    ]
+                  : it.manualChangeLog;
+              return { ...it, steps: nextSteps, manualChangeLog: nextLog };
+            })
+            .filter(
+              (it) =>
+                !isSystemPreheatItem(it)
+                  ? it.steps.length > 0 || it.rawNotes || it.convertedNotes
+                  : it.steps.length > 0
+            ),
+        };
+      },
+      { reconcilePreheats: true }
+    );
     setEditingStep(null);
     if (selectedStepId === id) setSelectedStepId(null);
   };
@@ -1473,29 +1736,35 @@ export function App() {
       actualEndMin: undefined,
       timerEndAt: undefined,
       timerSyncedAt: undefined,
+      alarmMutedAt: undefined,
+      skipAutoPreheat: undefined,
+      ...(orig.stepKind === 'preheat' ? { autoGeneratedPreheat: false } : {}),
     };
-    updateActiveEvent((ev) => ({
-      ...ev,
-      mealItems: ev.mealItems.map((it) =>
-        it.steps.some((s) => s.id === orig.id)
-          ? {
-              ...it,
-              steps: [...it.steps, copy],
-              manualChangeLog: it.aiProcessedAt
-                ? [
-                    ...it.manualChangeLog,
-                    {
-                      id: `chg-${Date.now()}`,
-                      timestamp: Date.now(),
-                      field: 'step:duplicated',
-                      summary: `Duplicated step "${orig.title}"`,
-                    },
-                  ]
-                : it.manualChangeLog,
-            }
-          : it
-      ),
-    }));
+    updateActiveEvent(
+      (ev) => ({
+        ...ev,
+        mealItems: ev.mealItems.map((it) =>
+          it.steps.some((s) => s.id === orig.id)
+            ? {
+                ...it,
+                steps: [...it.steps, copy],
+                manualChangeLog: it.aiProcessedAt
+                  ? [
+                      ...it.manualChangeLog,
+                      {
+                        id: `chg-${Date.now()}`,
+                        timestamp: Date.now(),
+                        field: 'step:duplicated',
+                        summary: `Duplicated step "${orig.title}"`,
+                      },
+                    ]
+                  : it.manualChangeLog,
+              }
+            : it
+        ),
+      }),
+      { reconcilePreheats: true }
+    );
     setEditingStep(null);
   };
 
@@ -1504,21 +1773,23 @@ export function App() {
     field: 'start' | 'end',
     value: string
   ) => {
-    setInlineTimeEdit(null);
     const parsedMin = timeInputToMin(value);
     const dur = Math.max(1, step.durationMin + (step.addedMin || 0));
 
     if (step.status === 'running' || step.status === 'paused') {
       if (field === 'start' && parsedMin === step.startMin) return;
       if (field === 'end' && parsedMin === step.endMin) return;
-      const nowExactMin = settings.useSimulatedClock ? nowMin : getRealNowExactMin();
+      const nowExactMin = useSimulatedClock ? nowMin : getRealNowExactMin();
       const nowMs = Date.now();
       pushUndo(`Set "${step.title}" ${field} time`);
+      urgentPushRef.current = true;
 
       if (field === 'start') {
         const nextRemSec = computeRemainingSecFromStart(parsedMin, dur, nowExactMin);
         if (nextRemSec > 0) {
           completedAlertedRef.current.delete(step.id);
+          closeStepNotifications(step.id);
+          stopAlarmIfNoOtherRinging(step.id);
           if (nextRemSec > 300) warned5MinRef.current.delete(step.id);
         }
         mutateEventSteps((s) => {
@@ -1536,6 +1807,7 @@ export function App() {
             pinnedStartMin: undefined,
             remainingSec: nextRemSec,
             timerEndAt: s.status === 'running' ? nowMs + nextRemSec * 1000 : undefined,
+            ...(nextRemSec > 0 ? { alarmMutedAt: undefined } : {}),
           };
         });
         const projEnd =
@@ -1563,6 +1835,8 @@ export function App() {
         const nextRemSec = Math.max(0, Math.round((parsedMin - nowExactMin) * 60));
         if (nextRemSec > 0) {
           completedAlertedRef.current.delete(step.id);
+          closeStepNotifications(step.id);
+          stopAlarmIfNoOtherRinging(step.id);
           if (nextRemSec > 300) warned5MinRef.current.delete(step.id);
         }
         mutateEventSteps((s) =>
@@ -1571,6 +1845,7 @@ export function App() {
                 ...s,
                 remainingSec: nextRemSec,
                 timerEndAt: s.status === 'running' ? nowMs + nextRemSec * 1000 : undefined,
+                ...(nextRemSec > 0 ? { alarmMutedAt: undefined } : {}),
               }
             : s
         );
@@ -1583,139 +1858,37 @@ export function App() {
       field === 'start' ? parsedMin : Math.max(0, parsedMin - dur);
     if (nextStartMin === step.startMin && step.pinnedStartMin !== undefined) return;
     pushUndo(`Set "${step.title}" ${field} time`);
-    mutateEventSteps((s) => {
-      if (s.id !== step.id) return s;
-      if (s.status === 'done') {
+    mutateEventSteps(
+      (s) => {
+        if (s.id !== step.id) return s;
+        if (s.status === 'done') {
+          return {
+            ...s,
+            actualStartMin: nextStartMin,
+            actualEndMin: nextStartMin + dur,
+          };
+        }
         return {
           ...s,
-          actualStartMin: nextStartMin,
-          actualEndMin: nextStartMin + dur,
+          pinnedStartMin: nextStartMin,
         };
-      }
-      return {
-        ...s,
-        pinnedStartMin: nextStartMin,
-      };
-    });
+      },
+      undefined,
+      { reconcilePreheats: step.status === 'pending' }
+    );
     showToast(
       `Updated "${step.title}" to ${formatTimeMin(nextStartMin)}–${formatTimeMin(nextStartMin + dur)}`
     );
   };
 
-  const renderEditableTimeRange = (s: ScheduledStep) => {
-    const editingStart = inlineTimeEdit?.stepId === s.id && inlineTimeEdit.field === 'start';
-    const editingEnd = inlineTimeEdit?.stepId === s.id && inlineTimeEdit.field === 'end';
-    return (
-      <span
-        className="mono"
-        style={{ display: 'inline-flex', alignItems: 'center', gap: 2, fontWeight: 600 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {editingStart ? (
-          <input
-            type="time"
-            autoFocus
-            value={inlineTimeEdit.value}
-            onChange={(e) =>
-              setInlineTimeEdit((cur) => (cur ? { ...cur, value: e.target.value } : null))
-            }
-            onBlur={() => commitInlineTimeEdit(s, 'start', inlineTimeEdit.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                commitInlineTimeEdit(s, 'start', inlineTimeEdit.value);
-              } else if (e.key === 'Escape') {
-                setInlineTimeEdit(null);
-              }
-            }}
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: '0.72rem',
-              padding: '1px 4px',
-              borderRadius: 4,
-              border: '1px solid var(--accent-terracotta)',
-              background: 'var(--bg-surface)',
-            }}
-          />
-        ) : (
-          <button
-            type="button"
-            className="btn-ghost"
-            style={{
-              padding: '0 3px',
-              fontSize: 'inherit',
-              fontWeight: 600,
-              fontFamily: 'var(--font-mono)',
-              textDecoration: 'underline dotted',
-              textUnderlineOffset: 2,
-            }}
-            title="Click to edit start time"
-            onClick={(e) => {
-              e.stopPropagation();
-              setInlineTimeEdit({
-                stepId: s.id,
-                field: 'start',
-                value: minToTimeInput(s.startMin),
-              });
-            }}
-          >
-            {formatTimeMin(s.startMin)}
-          </button>
-        )}
-        <span>–</span>
-        {editingEnd ? (
-          <input
-            type="time"
-            autoFocus
-            value={inlineTimeEdit.value}
-            onChange={(e) =>
-              setInlineTimeEdit((cur) => (cur ? { ...cur, value: e.target.value } : null))
-            }
-            onBlur={() => commitInlineTimeEdit(s, 'end', inlineTimeEdit.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                commitInlineTimeEdit(s, 'end', inlineTimeEdit.value);
-              } else if (e.key === 'Escape') {
-                setInlineTimeEdit(null);
-              }
-            }}
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: '0.72rem',
-              padding: '1px 4px',
-              borderRadius: 4,
-              border: '1px solid var(--accent-terracotta)',
-              background: 'var(--bg-surface)',
-            }}
-          />
-        ) : (
-          <button
-            type="button"
-            className="btn-ghost"
-            style={{
-              padding: '0 3px',
-              fontSize: 'inherit',
-              fontWeight: 600,
-              fontFamily: 'var(--font-mono)',
-              textDecoration: 'underline dotted',
-              textUnderlineOffset: 2,
-            }}
-            title="Click to edit end time"
-            onClick={(e) => {
-              e.stopPropagation();
-              setInlineTimeEdit({
-                stepId: s.id,
-                field: 'end',
-                value: minToTimeInput(s.endMin),
-              });
-            }}
-          >
-            {formatTimeMin(s.endMin)}
-          </button>
-        )}
-      </span>
+  const handleUnpinStep = (stepId: string) => {
+    pushUndo('Unpin step');
+    mutateEventSteps(
+      (s) => (s.id === stepId ? { ...s, pinnedStartMin: undefined } : s),
+      undefined,
+      { reconcilePreheats: true }
     );
+    showToast('Unpinned step — returned to auto-schedule');
   };
 
   const toLibraryStepApplianceId = (applianceId: string): string => {
@@ -1749,13 +1922,16 @@ export function App() {
       ? `Any ${applianceId.slice(9)}`
       : applianceMap.get(applianceId)?.name ?? 'Needs Location';
     pushUndo(`Assign step to ${appLabel}`);
-    updateActiveEvent((ev) => ({
-      ...ev,
-      mealItems: ev.mealItems.map((it) => ({
-        ...it,
-        steps: it.steps.map((s) => (s.id === stepId ? { ...s, applianceId } : s)),
-      })),
-    }));
+    updateActiveEvent(
+      (ev) => ({
+        ...ev,
+        mealItems: ev.mealItems.map((it) => ({
+          ...it,
+          steps: it.steps.map((s) => (s.id === stepId ? { ...s, applianceId } : s)),
+        })),
+      }),
+      { reconcilePreheats: true }
+    );
     showToast(`Assigned to ${appLabel}`);
   };
 
@@ -1767,246 +1943,121 @@ export function App() {
     const updateMap = new Map(updates.map((u) => [u.stepId, u]));
     const totalCount = updates.length + newPreheats.length;
     pushUndo(`Apply ${totalCount} Gemini schedule adjustment${totalCount === 1 ? '' : 's'}`);
-    updateActiveEvent((ev) => {
-      const existingIds = new Set(ev.mealItems.flatMap((it) => it.steps.map((s) => s.id)));
-      const appMapLocal = new Map((ev.appliancesOverride ?? workspace.defaultAppliances).map((a) => [a.id, a]));
-      const extraPreheatSteps: MealStep[] = newPreheats
-        .filter((p) => !existingIds.has(p.id))
-        .map((p) => {
-          const app = appMapLocal.get(p.applianceId);
-          const dur = Math.max(5, Math.round(p.durationMin));
-          return {
-            id: p.id,
-            title: p.title,
-            dish: 'Appliance Preheats',
-            stepKind: 'preheat',
-            durationMin: dur,
-            applianceId: p.applianceId,
-            applianceMode: p.applianceMode,
-            modePreference: p.applianceMode ? 'preferred' : undefined,
-            slotsRequired: app?.capacity ?? 1,
-            temperature: p.temperature,
-            dependencies: [],
-            readyBeforeIds: [],
-            mustFinishByDinner: false,
-            requiresTimer: true,
-            notes: p.reason,
-            status: 'pending',
-            remainingSec: dur * 60,
-            addedMin: 0,
-          };
-        });
-
-      const extraDepsForStep = new Map<string, string[]>();
-      for (const p of newPreheats) {
-        for (const depTargetId of p.dependentStepIds) {
-          const list = extraDepsForStep.get(depTargetId) ?? [];
-          if (!list.includes(p.id)) list.push(p.id);
-          extraDepsForStep.set(depTargetId, list);
-        }
-      }
-
-      const nextItems = ev.mealItems.map((it) => ({
-        ...it,
-        steps: it.steps.map((s) => {
-          const u = updateMap.get(s.id);
-          const addedDeps = extraDepsForStep.get(s.id) ?? [];
-          if (!u && addedDeps.length === 0) return s;
-          const baseDeps = u?.dependencies ?? s.dependencies;
-          const mergedDeps = Array.from(new Set([...baseDeps, ...addedDeps]));
-          return {
-            ...s,
-            ...(u?.applianceId !== undefined ? { applianceId: u.applianceId } : {}),
-            ...(u?.applianceMode !== undefined
-              ? { applianceMode: u.applianceMode || undefined }
-              : {}),
-            ...(u?.modePreference !== undefined ? { modePreference: u.modePreference } : {}),
-            ...(u?.slotsRequired !== undefined
-              ? { slotsRequired: Math.max(1, Math.round(u.slotsRequired)) }
-              : {}),
-            ...(u?.pinnedStartMin !== undefined
-              ? { pinnedStartMin: u.pinnedStartMin === null ? undefined : u.pinnedStartMin }
-              : {}),
-            ...(u?.durationMin !== undefined
-              ? { durationMin: Math.max(1, Math.round(u.durationMin)) }
-              : {}),
-            ...(u?.temperature !== undefined
-              ? { temperature: u.temperature === null ? undefined : u.temperature }
-              : {}),
-            dependencies: mergedDeps,
-          };
-        }),
-      }));
-
-      if (extraPreheatSteps.length > 0) {
-        const preheatItemId = `preheats-${ev.id}`;
-        const existingItem = nextItems.find(
-          (it) => it.id === preheatItemId || it.name === 'Appliance Preheats'
+    updateActiveEvent(
+      (ev) => {
+        const existingIds = new Set(ev.mealItems.flatMap((it) => it.steps.map((s) => s.id)));
+        const appMapLocal = new Map(
+          (ev.appliancesOverride ?? workspace.defaultAppliances).map((a) => [a.id, a])
         );
-        if (existingItem) {
+        const extraPreheatSteps: MealStep[] = newPreheats
+          .filter((p) => !existingIds.has(p.id))
+          .map((p) => {
+            const app = appMapLocal.get(p.applianceId);
+            const dur = Math.max(5, Math.round(p.durationMin));
+            return {
+              id: p.id,
+              title: p.title,
+              dish: PREHEAT_ITEM_NAME,
+              stepKind: 'preheat',
+              autoGeneratedPreheat: false,
+              durationMin: dur,
+              applianceId: p.applianceId,
+              applianceMode: p.applianceMode,
+              modePreference: p.applianceMode ? 'preferred' : undefined,
+              slotsRequired: app?.capacity ?? 1,
+              temperature: p.temperature,
+              dependencies: [],
+              readyBeforeIds: [],
+              mustFinishByDinner: false,
+              requiresTimer: true,
+              notes: p.reason,
+              status: 'pending',
+              remainingSec: dur * 60,
+              addedMin: 0,
+            };
+          });
+
+        const extraDepsForStep = new Map<string, string[]>();
+        for (const p of newPreheats) {
+          for (const depTargetId of p.dependentStepIds) {
+            const list = extraDepsForStep.get(depTargetId) ?? [];
+            if (!list.includes(p.id)) list.push(p.id);
+            extraDepsForStep.set(depTargetId, list);
+          }
+        }
+
+        const nextItems = ev.mealItems.map((it) => ({
+          ...it,
+          steps: it.steps.map((s) => {
+            const u = updateMap.get(s.id);
+            const addedDeps = extraDepsForStep.get(s.id) ?? [];
+            if (!u && addedDeps.length === 0) return s;
+            const baseDeps = u?.dependencies ?? s.dependencies;
+            const mergedDeps = Array.from(new Set([...baseDeps, ...addedDeps]));
+            return {
+              ...s,
+              ...(u?.applianceId !== undefined ? { applianceId: u.applianceId } : {}),
+              ...(u?.applianceMode !== undefined
+                ? { applianceMode: u.applianceMode || undefined }
+                : {}),
+              ...(u?.modePreference !== undefined ? { modePreference: u.modePreference } : {}),
+              ...(u?.slotsRequired !== undefined
+                ? { slotsRequired: Math.max(1, Math.round(u.slotsRequired)) }
+                : {}),
+              ...(u?.pinnedStartMin !== undefined
+                ? { pinnedStartMin: u.pinnedStartMin === null ? undefined : u.pinnedStartMin }
+                : {}),
+              ...(u?.durationMin !== undefined
+                ? { durationMin: Math.max(1, Math.round(u.durationMin)) }
+                : {}),
+              ...(u?.temperature !== undefined
+                ? { temperature: u.temperature === null ? undefined : u.temperature }
+                : {}),
+              dependencies: mergedDeps,
+            };
+          }),
+        }));
+
+        if (extraPreheatSteps.length > 0) {
+          const preheatItemId = `preheats-${ev.id}`;
+          const existingItem = nextItems.find((it) => isSystemPreheatItem(it));
+          if (existingItem) {
+            return {
+              ...ev,
+              mealItems: nextItems.map((it) =>
+                it.id === existingItem.id
+                  ? { ...it, steps: [...it.steps, ...extraPreheatSteps], updatedAt: Date.now() }
+                  : it
+              ),
+            };
+          }
+          const now = Date.now();
           return {
             ...ev,
-            mealItems: nextItems.map((it) =>
-              it.id === existingItem.id
-                ? { ...it, steps: [...it.steps, ...extraPreheatSteps], updatedAt: Date.now() }
-                : it
-            ),
+            mealItems: [
+              ...nextItems,
+              {
+                id: preheatItemId,
+                name: PREHEAT_ITEM_NAME,
+                course: 'Prep / Other',
+                rawNotes: 'Standalone appliance preheat tasks & alerts.',
+                convertedNotes: 'Standalone appliance preheat tasks & alerts.',
+                finishConstraint: { mode: 'after_target' },
+                steps: extraPreheatSteps,
+                manualChangeLog: [],
+                updatedAt: now,
+              },
+            ],
           };
         }
-        const now = Date.now();
-        return {
-          ...ev,
-          mealItems: [
-            ...nextItems,
-            {
-              id: preheatItemId,
-              name: 'Appliance Preheats',
-              course: 'Prep / Other',
-              rawNotes: 'Standalone appliance preheat tasks & alerts.',
-              convertedNotes: 'Standalone appliance preheat tasks & alerts.',
-              finishConstraint: { mode: 'after_target' },
-              steps: extraPreheatSteps,
-              manualChangeLog: [],
-              updatedAt: now,
-            },
-          ],
-        };
-      }
 
-      return { ...ev, mealItems: nextItems };
-    });
+        return { ...ev, mealItems: nextItems };
+      },
+      { reconcilePreheats: true }
+    );
     setScanNotice(null);
     setScanAiAdvice(null);
     showToast(`Applied ${totalCount} Gemini schedule update${totalCount === 1 ? '' : 's'}`);
-  };
-
-  const handleAutoGeneratePreheats = () => {
-    const existingIds = new Set(steps.map((s) => s.id));
-    const preheatStepIds = new Set(
-      steps.filter((s) => s.stepKind === 'preheat').map((s) => s.id)
-    );
-    const newPreheats: MealStep[] = [];
-    const depsToAdd = new Map<string, string[]>();
-
-    for (const app of appliances) {
-      if (!applianceNeedsPreheat(app)) continue;
-      const appCookSteps = schedule.steps
-        .filter(
-          (s) =>
-            s.resolvedApplianceId === app.id &&
-            s.stepKind !== 'preheat' &&
-            s.temperature !== undefined
-        )
-        .sort((a, b) => a.startMin - b.startMin);
-
-      if (appCookSteps.length === 0) continue;
-
-      appCookSteps.forEach((s, idx) => {
-        const alreadyHasPreheat = s.dependencies.some((d) => preheatStepIds.has(d));
-        if (alreadyHasPreheat) return;
-
-        const isInitial = idx === 0;
-        const needsMidPreheat = !isInitial && s.transitionBefore?.type === 'preheat';
-        if (!isInitial && !needsMidPreheat) return;
-
-        const targetTemp = s.temperature!;
-        const dur = isInitial
-          ? getInitialPreheatDurationMin(targetTemp, app)
-          : s.transitionBefore!.durationMin;
-        const modeLabel = s.effectiveMode ?? s.applianceMode;
-        let newId = `preheat-${app.id}-${targetTemp}`;
-        let suffix = 2;
-        while (existingIds.has(newId)) {
-          newId = `preheat-${app.id}-${targetTemp}-${suffix++}`;
-        }
-        existingIds.add(newId);
-        preheatStepIds.add(newId);
-
-        const prevStep = !isInitial ? appCookSteps[idx - 1] : undefined;
-        newPreheats.push({
-          id: newId,
-          title: `Preheat ${app.name}${modeLabel ? ` (${modeLabel})` : ''} to ${targetTemp}°F`,
-          dish: 'Appliance Preheats',
-          stepKind: 'preheat',
-          preheatDurationManual: false,
-          durationMin: dur,
-          applianceId: app.id,
-          applianceMode: modeLabel,
-          modePreference: modeLabel ? 'preferred' : undefined,
-          slotsRequired: app.capacity,
-          temperature: targetTemp,
-          dependencies: prevStep ? [prevStep.id] : [],
-          readyBeforeIds: [],
-          mustFinishByDinner: false,
-          requiresTimer: true,
-          notes: isInitial
-            ? `Initial preheat before ${s.title}`
-            : `Preheat from ${prevStep!.temperature}°F to ${targetTemp}°F before ${s.title}`,
-          status: 'pending',
-          remainingSec: dur * 60,
-          addedMin: 0,
-        });
-
-        const list = depsToAdd.get(s.id) ?? [];
-        list.push(newId);
-        depsToAdd.set(s.id, list);
-      });
-    }
-
-    if (newPreheats.length === 0) {
-      showToast('All temperature-controlled appliances already have preheat steps!');
-      return;
-    }
-
-    pushUndo(`Auto-generate ${newPreheats.length} preheat step${newPreheats.length === 1 ? '' : 's'}`);
-    updateActiveEvent((ev) => {
-      const nextItems = ev.mealItems.map((it) => ({
-        ...it,
-        steps: it.steps.map((s) => {
-          const add = depsToAdd.get(s.id);
-          if (!add) return s;
-          return {
-            ...s,
-            dependencies: Array.from(new Set([...s.dependencies, ...add])),
-          };
-        }),
-      }));
-      const preheatItemId = `preheats-${ev.id}`;
-      const existingItem = nextItems.find(
-        (it) => it.id === preheatItemId || it.name === 'Appliance Preheats'
-      );
-      if (existingItem) {
-        return {
-          ...ev,
-          mealItems: nextItems.map((it) =>
-            it.id === existingItem.id
-              ? { ...it, steps: [...it.steps, ...newPreheats], updatedAt: Date.now() }
-              : it
-          ),
-        };
-      }
-      const now = Date.now();
-      return {
-        ...ev,
-        mealItems: [
-          ...nextItems,
-          {
-            id: preheatItemId,
-            name: 'Appliance Preheats',
-            course: 'Prep / Other',
-            rawNotes: 'Standalone appliance preheat tasks & alerts.',
-            convertedNotes: 'Standalone appliance preheat tasks & alerts.',
-            finishConstraint: { mode: 'after_target' },
-            steps: newPreheats,
-            manualChangeLog: [],
-            updatedAt: now,
-          },
-        ],
-      };
-    });
-    showToast(
-      `Added ${newPreheats.length} standalone preheat step${newPreheats.length === 1 ? '' : 's'} with alerts!`
-    );
   };
 
   // Meal Item (Dish) Actions
@@ -2016,13 +2067,18 @@ export function App() {
     if (editingMealItem?.target === 'library') {
       const libId = editingMealItem.item?.id ?? `lib-${Date.now()}`;
       const isUpdate = Boolean(editingMealItem.item);
+      const filteredLibSteps = saved.steps.filter(
+        (s) => !(s.stepKind === 'preheat' && s.autoGeneratedPreheat)
+      );
       const libCopy: MealItem = {
         ...saved,
         id: libId,
         libraryItemId: libId,
-        steps: saved.steps.map((s) => ({
+        steps: filteredLibSteps.map((s) => ({
           ...s,
           applianceId: toLibraryStepApplianceId(s.applianceId),
+          alarmMutedAt: undefined,
+          skipAutoPreheat: undefined,
         })),
         manualChangeLog: [],
         updatedAt: Date.now(),
@@ -2050,47 +2106,51 @@ export function App() {
     const origStepsById = new Map((editingMealItem?.item?.steps ?? []).map((s) => [s.id, s]));
     const isUpdate = Boolean(editingMealItem?.item);
     pushUndo(isUpdate ? 'Update dish' : 'Add dish');
-    updateActiveEvent((ev) => {
-      const existingItem = ev.mealItems.find((it) => it.id === saved.id);
-      const mergedSaved: MealItem = existingItem
-        ? {
-            ...saved,
-            steps: saved.steps.map((ns) => {
-              const liveS = existingItem.steps.find((s) => s.id === ns.id);
-              const origStep = origStepsById.get(ns.id);
-              if (
-                liveS &&
-                origStep &&
-                (liveS.status === 'running' || liveS.status === 'paused') &&
-                ns.durationMin === origStep.durationMin &&
-                ns.actualStartMin === origStep.actualStartMin &&
-                ns.remainingSec === origStep.remainingSec &&
-                ns.timerEndAt === origStep.timerEndAt &&
-                ns.requiresTimer === origStep.requiresTimer &&
-                ns.status === origStep.status
-              ) {
-                return {
-                  ...ns,
-                  status: liveS.status,
-                  remainingSec: liveS.remainingSec,
-                  timerEndAt: liveS.timerEndAt,
-                  timerSyncedAt: liveS.timerSyncedAt,
-                  actualStartMin: liveS.actualStartMin,
-                  actualEndMin: liveS.actualEndMin,
-                  addedMin: liveS.addedMin,
-                };
-              }
-              return ns;
-            }),
-          }
-        : saved;
-      return {
-        ...ev,
-        mealItems: existingItem
-          ? ev.mealItems.map((it) => (it.id === saved.id ? mergedSaved : it))
-          : [...ev.mealItems, mergedSaved],
-      };
-    });
+    updateActiveEvent(
+      (ev) => {
+        const existingItem = ev.mealItems.find((it) => it.id === saved.id);
+        const mergedSaved: MealItem = existingItem
+          ? {
+              ...saved,
+              steps: saved.steps.map((ns) => {
+                const liveS = existingItem.steps.find((s) => s.id === ns.id);
+                const origStep = origStepsById.get(ns.id);
+                if (
+                  liveS &&
+                  origStep &&
+                  (liveS.status === 'running' || liveS.status === 'paused') &&
+                  ns.durationMin === origStep.durationMin &&
+                  ns.actualStartMin === origStep.actualStartMin &&
+                  ns.remainingSec === origStep.remainingSec &&
+                  ns.timerEndAt === origStep.timerEndAt &&
+                  ns.requiresTimer === origStep.requiresTimer &&
+                  ns.status === origStep.status
+                ) {
+                  return {
+                    ...ns,
+                    status: liveS.status,
+                    remainingSec: liveS.remainingSec,
+                    timerEndAt: liveS.timerEndAt,
+                    timerSyncedAt: liveS.timerSyncedAt,
+                    alarmMutedAt: liveS.alarmMutedAt,
+                    actualStartMin: liveS.actualStartMin,
+                    actualEndMin: liveS.actualEndMin,
+                    addedMin: liveS.addedMin,
+                  };
+                }
+                return ns;
+              }),
+            }
+          : saved;
+        return {
+          ...ev,
+          mealItems: existingItem
+            ? ev.mealItems.map((it) => (it.id === saved.id ? mergedSaved : it))
+            : [...ev.mealItems, mergedSaved],
+        };
+      },
+      { reconcilePreheats: true }
+    );
     setEditingMealItem(null);
     if (!isUpdate) {
       promptScheduleReviewForDish(saved.name, saved.steps);
@@ -2115,25 +2175,34 @@ export function App() {
     }
 
     pushUndo('Delete dish');
-    updateActiveEvent((ev) => ({
-      ...ev,
-      mealItems: ev.mealItems.filter((it) => it.id !== itemId),
-    }));
+    updateActiveEvent(
+      (ev) => ({
+        ...ev,
+        mealItems: ev.mealItems.filter((it) => it.id !== itemId),
+      }),
+      { reconcilePreheats: true }
+    );
     setEditingMealItem(null);
     setSelectedDish(null);
     showToast(`Removed "${deletedName}"`);
   };
 
   const handleSaveToLibrary = (item: MealItem) => {
+    if (isSystemPreheatItem(item)) return;
     const libId = item.libraryItemId ?? `lib-${Date.now()}`;
+    const filteredSteps = item.steps.filter(
+      (s) => !(s.stepKind === 'preheat' && s.autoGeneratedPreheat)
+    );
     const libCopy: MealItem = {
       ...item,
       id: libId,
       libraryItemId: libId,
       actualWeight: undefined,
-      steps: item.steps.map((s) => ({
+      steps: filteredSteps.map((s) => ({
         ...s,
         applianceId: toLibraryStepApplianceId(s.applianceId),
+        alarmMutedAt: undefined,
+        skipAutoPreheat: undefined,
       })),
       manualChangeLog: [],
       updatedAt: Date.now(),
@@ -2154,34 +2223,56 @@ export function App() {
   const handleImportFromLibrary = (libItem: MealItem) => {
     pushUndo(`Import "${libItem.name}" from Library`);
     const cloned = cloneItemForEvent(libItem);
-    updateActiveEvent((ev) => ({
-      ...ev,
-      mealItems: [...ev.mealItems, cloned],
-    }));
+    updateActiveEvent(
+      (ev) => ({
+        ...ev,
+        mealItems: [...ev.mealItems, cloned],
+      }),
+      { reconcilePreheats: true }
+    );
     promptScheduleReviewForDish(libItem.name, cloned.steps);
     showToast(`Added "${libItem.name}" to ${activeEvent.name}`);
   };
 
   const handleResetDemo = () => {
     pushUndo('Reset sample menu');
+    soundManager.stopAlarm();
     const demoItems = stepsToMealItems(DEFAULT_STEPS);
-    updateActiveEvent((ev) => ({
-      ...ev,
-      targetDinnerMin: 17 * 60,
-      simulatedNowMin: 12 * 60 + 30,
-      mealItems: demoItems,
-      appliancesOverride: null,
+    const now = Date.now();
+    const pullUp = settingsRef.current.pullUpEarlyDependents !== false;
+    setWorkspace((prev) => ({
+      ...prev,
+      updatedAt: now,
+      defaultAppliances: DEFAULT_APPLIANCES,
+      events: prev.events.map((ev) => {
+        if (ev.id !== activeEvent.id) return ev;
+        const resetEv: MealEvent = {
+          ...ev,
+          clockMode: 'planning',
+          autoPreheatsEnabled: true,
+          targetDinnerMin: 17 * 60,
+          simulatedNowMin: 12 * 60 + 30,
+          mealItems: demoItems,
+          appliancesOverride: null,
+          updatedAt: now,
+        };
+        return {
+          ...reconcileAutoPreheats(resetEv, DEFAULT_APPLIANCES, { pullUpEarlyDependents: pullUp })
+            .event,
+          updatedAt: now,
+        };
+      }),
     }));
-    setWorkspace((prev) => ({ ...prev, defaultAppliances: DEFAULT_APPLIANCES }));
   };
 
   const handleClearAllSteps = () => {
     if (activeEvent.mealItems.length === 0) return;
     pushUndo('Clear all dishes');
+    soundManager.stopAlarm();
+    for (const s of steps) closeStepNotifications(s.id);
     updateActiveEvent((ev) => ({ ...ev, mealItems: [] }));
     setSelectedStepId(null);
     setSelectedDish(null);
-    setMutedAlarms(new Set());
   };
 
   const handleReorderAppliances = (fromIdx: number, toIdx: number) => {
@@ -2208,7 +2299,8 @@ export function App() {
         return target
           ? `Moved "${target.title}" to ${formatTimeMin(newStartMin)}`
           : null;
-      }
+      },
+      { reconcilePreheats: true }
     );
   };
 
@@ -2296,15 +2388,18 @@ export function App() {
     const target = steps.find((s) => s.id === stepId);
     if (!target) return;
     pushUndo(`Move "${target.title}" to Prep-Ahead`);
-    mutateEventSteps((s) =>
-      s.id === stepId
-        ? {
-            ...s,
-            movedToPrepAhead: true,
-            canPrepEarly: true,
-            prepAheadDaysBefore: s.prepAheadDaysBefore ?? defaultDays,
-          }
-        : s
+    mutateEventSteps(
+      (s) =>
+        s.id === stepId
+          ? {
+              ...s,
+              movedToPrepAhead: true,
+              canPrepEarly: true,
+              prepAheadDaysBefore: s.prepAheadDaysBefore ?? defaultDays,
+            }
+          : s,
+      undefined,
+      { reconcilePreheats: true }
     );
     showToast(`Moved "${target.title}" to Prep-Ahead`);
   };
@@ -2313,7 +2408,11 @@ export function App() {
     const target = steps.find((s) => s.id === stepId);
     if (!target) return;
     pushUndo(`Move "${target.title}" to Meal Day`);
-    mutateEventSteps((s) => (s.id === stepId ? { ...s, movedToPrepAhead: false } : s));
+    mutateEventSteps(
+      (s) => (s.id === stepId ? { ...s, movedToPrepAhead: false } : s),
+      undefined,
+      { reconcilePreheats: true }
+    );
     showToast(`Moved "${target.title}" back to Meal-Day schedule`);
   };
 
@@ -2321,15 +2420,18 @@ export function App() {
     if (prepAheadCandidates.length === 0) return;
     const ids = new Set(prepAheadCandidates.map((c) => c.id));
     pushUndo(`Move ${ids.size} steps to Prep-Ahead`);
-    mutateEventSteps((s) =>
-      ids.has(s.id)
-        ? {
-            ...s,
-            movedToPrepAhead: true,
-            canPrepEarly: true,
-            prepAheadDaysBefore: s.prepAheadDaysBefore ?? 1,
-          }
-        : s
+    mutateEventSteps(
+      (s) =>
+        ids.has(s.id)
+          ? {
+              ...s,
+              movedToPrepAhead: true,
+              canPrepEarly: true,
+              prepAheadDaysBefore: s.prepAheadDaysBefore ?? 1,
+            }
+          : s,
+      undefined,
+      { reconcilePreheats: true }
     );
     showToast(`Moved ${ids.size} step${ids.size === 1 ? '' : 's'} to Prep-Ahead`);
   };
@@ -2448,9 +2550,14 @@ export function App() {
     );
   }, [activeEvent.mealItems, schedule.steps, targetDinnerMin]);
 
+  const visibleMealItems = useMemo(
+    () => orderedMealItems.filter((it) => !isSystemPreheatItem(it)),
+    [orderedMealItems]
+  );
+
   const groceryList = useMemo(
-    () => buildGroceryList(orderedMealItems, activeEvent.groceryState),
-    [orderedMealItems, activeEvent.groceryState]
+    () => buildGroceryList(visibleMealItems, activeEvent.groceryState),
+    [visibleMealItems, activeEvent.groceryState]
   );
 
   const groceryNeedCount = useMemo(() => {
@@ -2630,7 +2737,7 @@ export function App() {
     try {
       const items = await consolidateGroceryListWithGemini(
         settings.geminiApiKey,
-        orderedMealItems,
+        visibleMealItems,
         activeEvent.notes
       );
       if (items.length === 0) {
@@ -2687,7 +2794,7 @@ export function App() {
         <MobileCompanionView
           events={workspace.events}
           activeEvent={activeEvent}
-          mealItems={orderedMealItems}
+          mealItems={visibleMealItems}
           appliances={appliances}
           scheduledSteps={schedule.steps}
           activeSteps={activeSteps}
@@ -2696,6 +2803,8 @@ export function App() {
           dishColorMap={dishColorMap}
           mutedAlarms={mutedAlarms}
           nowMin={nowMin}
+          clockMode={eventClockMode}
+          isAutoSim={isAutoSim}
           targetDinnerMin={targetDinnerMin}
           dinnerDeltaMin={delta}
           soundEnabled={settings.soundEnabled}
@@ -2713,6 +2822,7 @@ export function App() {
             setSelectedStepId(null);
             setSelectedDish(null);
           }}
+          onChangeClockMode={setActiveEventClockMode}
           onOpenSync={() => setShowSyncModal(true)}
           onOpenSettings={() => setShowSettingsModal(true)}
           onOpenEvents={() => setEventModalMode('list')}
@@ -2734,7 +2844,7 @@ export function App() {
           onCompleteStep={completeStep}
           onReopenStep={reopenStep}
           onExtendStep={extendStep}
-          onMuteAlarm={(stepId) => setMutedAlarms((prev) => new Set(prev).add(stepId))}
+          onMuteAlarm={muteAlarmStep}
           onMoveToMealDay={moveStepToMealDay}
         />
       ) : (
@@ -2833,7 +2943,9 @@ export function App() {
               onChange={(e) => {
                 pushUndo('Change serve time');
                 const nextMin = timeInputToMin(e.target.value);
-                updateActiveEvent((ev) => ({ ...ev, targetDinnerMin: nextMin }));
+                updateActiveEvent((ev) => ({ ...ev, targetDinnerMin: nextMin }), {
+                  reconcilePreheats: true,
+                });
               }}
             />
           </label>
@@ -2864,35 +2976,35 @@ export function App() {
             >
               <button
                 type="button"
-                className={`btn ${settings.useSimulatedClock ? 'btn-primary' : 'btn-ghost'}`}
+                className={`btn ${useSimulatedClock ? 'btn-primary' : 'btn-ghost'}`}
                 style={{
                   padding: '4px 9px',
                   fontSize: '0.74rem',
                   borderRadius: 0,
                   border: 'none',
                 }}
-                onClick={() => setSettings((s) => ({ ...s, useSimulatedClock: true }))}
-                title="Planning Mode: plan ahead without being limited by the current time of day"
+                onClick={() => setActiveEventClockMode('planning')}
+                title="Planning Mode (synced): plan ahead without being limited by the current time of day"
               >
                 Planning
               </button>
               <button
                 type="button"
-                className={`btn ${!settings.useSimulatedClock ? 'btn-primary' : 'btn-ghost'}`}
+                className={`btn ${!useSimulatedClock ? 'btn-primary' : 'btn-ghost'}`}
                 style={{
                   padding: '4px 9px',
                   fontSize: '0.74rem',
                   borderRadius: 0,
                   border: 'none',
                 }}
-                onClick={() => setSettings((s) => ({ ...s, useSimulatedClock: false }))}
-                title="Execution Mode (Day-Of): track live real-world time, timers, and alarms"
+                onClick={() => setActiveEventClockMode('execution')}
+                title="Execution Mode (Day-Of, synced): track live real-world time, timers, and alarms"
               >
                 <Clock size={12} />
-                {!settings.useSimulatedClock ? `Execution · ${formatTimeMin(nowMin)}` : 'Execution'}
+                {!useSimulatedClock ? `Execution · ${formatTimeMin(nowMin)}` : 'Execution'}
               </button>
             </div>
-            {settings.useSimulatedClock && (
+            {useSimulatedClock && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                 <span
                   style={{ fontSize: '0.7rem', color: 'var(--ink-muted)', fontWeight: 600 }}
@@ -3156,12 +3268,17 @@ export function App() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <button
                 type="button"
-                className="btn btn-ghost"
+                className={`btn btn-ghost auto-preheat-toggle ${autoPreheatsEnabled ? 'is-active' : ''}`}
                 style={{ fontSize: '0.73rem', padding: '3px 7px' }}
-                onClick={handleAutoGeneratePreheats}
-                title="Auto-generate standalone appliance preheat steps & start-time alerts"
+                aria-pressed={autoPreheatsEnabled}
+                onClick={handleToggleAutoPreheats}
+                title={
+                  autoPreheatsEnabled
+                    ? 'Auto-Preheats is ON — preheat steps stay synced automatically. Click to turn off.'
+                    : 'Auto-Preheats is OFF — click to re-enable and regenerate preheat steps.'
+                }
               >
-                <Flame size={12} /> Preheats
+                <Flame size={12} /> Auto-Preheats
               </button>
               <button
                 type="button"
@@ -3335,9 +3452,7 @@ export function App() {
                             type="button"
                             className="btn btn-secondary"
                             style={{ padding: '3px 7px', fontSize: '0.72rem' }}
-                            onClick={() =>
-                              setMutedAlarms((prev) => new Set(prev).add(s.id))
-                            }
+                            onClick={() => muteAlarmStep(s.id)}
                           >
                             Silence
                           </button>
@@ -3877,9 +3992,7 @@ export function App() {
                                           type="button"
                                           className="btn btn-secondary"
                                           style={{ padding: '2px 6px', fontSize: '0.69rem' }}
-                                          onClick={() =>
-                                            setMutedAlarms((prev) => new Set(prev).add(s.id))
-                                          }
+                                          onClick={() => muteAlarmStep(s.id)}
                                         >
                                           Silence
                                         </button>
@@ -3928,7 +4041,11 @@ export function App() {
                           )}
 
                           <div className="upnext-sub">
-                            {renderEditableTimeRange(s)}
+                            <InlineTimeRange
+                              step={s}
+                              onCommitTimeEdit={commitInlineTimeEdit}
+                              onUnpinStep={handleUnpinStep}
+                            />
                             <span>· {formatDuration(s.durationMin + (s.addedMin || 0))}</span>
                             <span>
                               ·{' '}
@@ -4182,7 +4299,7 @@ export function App() {
                 </button>
               </div>
               <span style={{ fontSize: '0.76rem', color: 'var(--ink-muted)' }}>
-                {activeEvent.mealItems.length} dish{activeEvent.mealItems.length === 1 ? '' : 'es'}
+                {visibleMealItems.length} dish{visibleMealItems.length === 1 ? '' : 'es'}
                 {' · '}
                 {steps.filter((s) => s.status === 'done').length}/{steps.length} done
               </span>
@@ -4201,7 +4318,7 @@ export function App() {
           <div className="right-workspace-body">
             {rightView === 'dishes' ? (
               <DishBoard
-                mealItems={orderedMealItems}
+                mealItems={visibleMealItems}
                 scheduledSteps={schedule.steps}
                 prepAheadSteps={prepAheadSteps}
                 appliances={appliances}
@@ -4235,13 +4352,15 @@ export function App() {
                 onCompleteStep={completeStep}
                 onReopenStep={reopenStep}
                 onExtendStep={extendStep}
-                onMuteAlarm={(stepId) => setMutedAlarms((prev) => new Set(prev).add(stepId))}
+                onMuteAlarm={muteAlarmStep}
+                onCommitTimeEdit={commitInlineTimeEdit}
+                onUnpinStep={handleUnpinStep}
                 onMoveToPrepAhead={moveStepToPrepAhead}
                 onMoveToMealDay={moveStepToMealDay}
               />
             ) : rightView === 'prep' ? (
               <PrepAheadView
-                mealItems={orderedMealItems}
+                mealItems={visibleMealItems}
                 prepAheadSteps={prepAheadSteps}
                 candidateSteps={prepAheadCandidates}
                 appliances={appliances}
@@ -4261,7 +4380,7 @@ export function App() {
                 onCompleteStep={completeStep}
                 onReopenStep={reopenStep}
                 onExtendStep={extendStep}
-                onMuteAlarm={(stepId) => setMutedAlarms((prev) => new Set(prev).add(stepId))}
+                onMuteAlarm={muteAlarmStep}
                 onMoveToMealDay={moveStepToMealDay}
                 onMoveToPrepAhead={moveStepToPrepAhead}
                 onMoveAllCandidates={moveAllCandidatesToPrepAhead}
@@ -4271,7 +4390,7 @@ export function App() {
             ) : rightView === 'grocery' ? (
               <GroceryListView
                 eventName={activeEvent.name}
-                mealItems={orderedMealItems}
+                mealItems={visibleMealItems}
                 listResult={groceryList}
                 groceryState={activeEvent.groceryState}
                 dishColorMap={dishColorMap}
@@ -4327,7 +4446,7 @@ export function App() {
           }
           appliances={appliances}
           nowMin={nowMin}
-          useSimulatedClock={settings.useSimulatedClock}
+          useSimulatedClock={useSimulatedClock}
           onSave={(saved) => {
             const ret = editingStep.returnToItem;
             if (ret?.target === 'library') {
@@ -4499,7 +4618,7 @@ export function App() {
           eventNotes={editingMealItem.target === 'event' ? activeEvent.notes : undefined}
           apiKey={settings.geminiApiKey}
           nowMin={nowMin}
-          useSimulatedClock={settings.useSimulatedClock}
+          useSimulatedClock={useSimulatedClock}
           onOpenSettings={() => setShowSettingsModal(true)}
           onSave={handleSaveMealItem}
           onDelete={handleDeleteMealItem}
@@ -4545,48 +4664,15 @@ export function App() {
           isEventOverride={Boolean(activeEvent.appliancesOverride)}
           onSave={(updated: Appliance[], saveAsDefault: boolean) => {
             pushUndo('Update appliances');
-            const updatedAppMap = new Map(updated.map((a) => [a.id, a]));
-            const stepById = new Map(steps.map((s) => [s.id, s]));
-            let preheatsUpdated = 0;
-
-            const nextMealItems = activeEvent.mealItems.map((it) => {
-              let itemChanged = false;
-              const nextSteps = it.steps.map((s) => {
-                if (
-                  s.stepKind !== 'preheat' ||
-                  s.status !== 'pending' ||
-                  s.preheatDurationManual ||
-                  s.temperature === undefined
-                ) {
-                  return s;
-                }
-                const app = updatedAppMap.get(s.applianceId);
-                if (!app || !applianceNeedsPreheat(app)) return s;
-                const prevSameApp = s.dependencies
-                  .map((depId) => stepById.get(depId))
-                  .find(
-                    (dep) =>
-                      dep &&
-                      dep.applianceId === s.applianceId &&
-                      dep.temperature !== undefined
-                  );
-                const fromTemp = prevSameApp?.temperature ?? AMBIENT_TEMP_F;
-                const newDur = estimatePreheatDurationMin(fromTemp, s.temperature, app);
-                if (newDur > 0 && newDur !== s.durationMin) {
-                  itemChanged = true;
-                  preheatsUpdated += 1;
-                  return {
-                    ...s,
-                    durationMin: newDur,
-                    remainingSec: newDur * 60,
-                  };
-                }
-                return s;
-              });
-              return itemChanged ? { ...it, steps: nextSteps, updatedAt: Date.now() } : it;
-            });
-
             const now = Date.now();
+            const pullUp = settingsRef.current.pullUpEarlyDependents !== false;
+            const candidateEv: MealEvent = {
+              ...activeEvent,
+              appliancesOverride: activeEvent.appliancesOverride ? updated : null,
+            };
+            const preheatRes = reconcileAutoPreheats(candidateEv, updated, {
+              pullUpEarlyDependents: pullUp,
+            });
             setWorkspace((prev) => ({
               ...prev,
               updatedAt: now,
@@ -4597,9 +4683,8 @@ export function App() {
               events: prev.events.map((ev) =>
                 ev.id === activeEvent.id
                   ? {
-                      ...ev,
+                      ...preheatRes.event,
                       appliancesOverride: ev.appliancesOverride ? updated : null,
-                      mealItems: nextMealItems,
                       updatedAt: now,
                     }
                   : ev
@@ -4607,10 +4692,8 @@ export function App() {
             }));
 
             setShowApplianceModal(false);
-            if (preheatsUpdated > 0) {
-              showToast(
-                `Saved appliances · updated ${preheatsUpdated} preheat timer${preheatsUpdated === 1 ? '' : 's'}`
-              );
+            if (preheatRes.changed) {
+              showToast('Saved appliances · synced preheat timers');
             } else {
               showToast(
                 saveAsDefault ? 'Saved permanent kitchen appliances' : 'Saved event appliances'
@@ -4660,10 +4743,13 @@ export function App() {
               pushUndo(
                 `Import ${importedMeals.length} dish${importedMeals.length === 1 ? '' : 'es'} via Gemini`
               );
-              updateActiveEvent((ev) => ({
-                ...ev,
-                mealItems: [...ev.mealItems, ...importedMeals],
-              }));
+              updateActiveEvent(
+                (ev) => ({
+                  ...ev,
+                  mealItems: [...ev.mealItems, ...importedMeals],
+                }),
+                { reconcilePreheats: true }
+              );
               promptScheduleReviewForDish(
                 importedMeals.length === 1
                   ? importedMeals[0].name
@@ -4672,10 +4758,14 @@ export function App() {
               );
             } else {
               pushUndo('Import schedule');
-              updateActiveEvent((ev) => ({ ...ev, mealItems: importedMeals }));
+              soundManager.stopAlarm();
+              for (const s of steps) closeStepNotifications(s.id);
+              updateActiveEvent(
+                (ev) => ({ ...ev, mealItems: importedMeals }),
+                { reconcilePreheats: true }
+              );
               setSelectedStepId(null);
               setSelectedDish(null);
-              setMutedAlarms(new Set());
             }
 
             if (saveToLibrary && importedMeals.length > 0) {
@@ -4683,12 +4773,17 @@ export function App() {
               setWorkspace((prev) => {
                 const nextLib = [...prev.mealLibrary];
                 importedMeals.forEach((m, idx) => {
+                  if (isSystemPreheatItem(m)) return;
                   const existingIdx = nextLib.findIndex(
                     (l) => l.name.trim().toLowerCase() === m.name.trim().toLowerCase()
+                  );
+                  const filteredSteps = m.steps.filter(
+                    (s) => !(s.stepKind === 'preheat' && s.autoGeneratedPreheat)
                   );
                   const libEntry: MealItem = {
                     ...m,
                     id: existingIdx >= 0 ? nextLib[existingIdx].id : `lib-${now}-${idx}`,
+                    steps: filteredSteps,
                     libraryItemId: undefined,
                     manualChangeLog: [],
                     updatedAt: now,
@@ -4734,6 +4829,7 @@ export function App() {
           onManualPush={(opts) => performCloudPush({ ...opts, silent: false })}
           onResolveUseCloud={(remote) => {
             pushUndo('Use cloud version');
+            reconcileAlarmsAfterRemoteSync(workspaceRef.current, remote);
             setWorkspace(remote);
             recordCleanSync(remote);
             setSelectedStepId(null);
@@ -4742,6 +4838,7 @@ export function App() {
           }}
           onApplyRestoredWorkspace={(restored, restoredFromVer) => {
             pushUndo(`Restore Cloud v${restoredFromVer}`);
+            reconcileAlarmsAfterRemoteSync(workspaceRef.current, restored);
             setWorkspace(restored);
             recordCleanSync(restored);
             setSelectedStepId(null);
@@ -4755,6 +4852,8 @@ export function App() {
       {showSettingsModal && (
         <SettingsModal
           settings={settings}
+          clockMode={eventClockMode}
+          activeEventName={activeEvent.name}
           simulatedNowMin={nowMin}
           simTimeOverridden={Boolean(activeEvent.simTimeOverridden)}
           companionOverride={companionOverride}
@@ -4768,10 +4867,18 @@ export function App() {
                 : 'Display mode set to Auto (≤ 768px)'
             );
           }}
-          onSave={(nextSettings, nextSimMin, nextSimOverridden) => {
+          onSave={(nextSettings, nextSimMin, nextSimOverridden, nextClockMode) => {
             setSettings(nextSettings);
+            if (nextClockMode && nextClockMode !== eventClockMode) {
+              urgentPushRef.current = true;
+              lastChangeLabelRef.current =
+                nextClockMode === 'execution'
+                  ? 'Switch to Execution Mode'
+                  : 'Switch to Planning Mode';
+            }
             updateActiveEvent((ev) => ({
               ...ev,
+              ...(nextClockMode ? { clockMode: nextClockMode } : {}),
               ...(typeof nextSimMin === 'number' ? { simulatedNowMin: nextSimMin } : {}),
               ...(nextSimOverridden !== undefined ? { simTimeOverridden: nextSimOverridden } : {}),
             }));
@@ -4791,7 +4898,11 @@ export function App() {
       )}
 
       {toastMessage && (
-        <div className="toast-banner" role="status" aria-live="polite">
+        <div
+          className={`toast-banner${isCompanionMode ? ' is-companion' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
           <Check size={15} color="var(--accent-sage)" />
           <span>{toastMessage}</span>
         </div>

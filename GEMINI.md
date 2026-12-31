@@ -65,6 +65,7 @@ thanksgiving-scheduler/
     ├── gemini.ts               # Gemini prompt builder, skill instructions, JSON importer & API client
     └── components/
         ├── DishBoard.tsx       # Default right-pane scrollable dish columns with synced timers/check-offs
+        ├── InlineTimeRange.tsx # Shared inline start/end time editor & quick Unpin control
         ├── PrepAheadView.tsx   # Pre-meal-day Prep-Ahead vertical dish lanes with lead-time filter
         ├── GroceryListView.tsx # Consolidated grocery list with Pantry Check, Shopping Mode & extras
         ├── MobileCompanionView.tsx # Second-screen phone companion view (Grocery, Recipes, Timeline, Prep)

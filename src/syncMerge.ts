@@ -300,8 +300,127 @@ function mergeStep(
   const out = { ...r } as Record<string, unknown>;
   const stepLabel = `${dishName}: ${l.title || r.title}`;
 
+  const timerOnlyFields = new Set<keyof MealStep>([
+    'status',
+    'remainingSec',
+    'timerEndAt',
+    'timerSyncedAt',
+    'alarmMutedAt',
+  ]);
+  const onlyChangedLiveTimerOrMute = (cand: MealStep, base: MealStep): boolean => {
+    const allKeys = new Set([...Object.keys(base), ...Object.keys(cand)]) as Set<keyof MealStep>;
+    for (const k of allKeys) {
+      if (timerOnlyFields.has(k)) continue;
+      if (!stableEqual(cand[k], base[k])) return false;
+    }
+    return cand.status === 'running' || cand.status === 'paused';
+  };
+
+  const lNewlyDone = l.status === 'done' && b.status !== 'done';
+  const rNewlyDone = r.status === 'done' && b.status !== 'done';
+  const lDoneWins = lNewlyDone && !rNewlyDone && onlyChangedLiveTimerOrMute(r, b);
+  const rDoneWins = rNewlyDone && !lNewlyDone && onlyChangedLiveTimerOrMute(l, b);
+  const bothNewlyDone = lNewlyDone && rNewlyDone;
+
+  const lExtended =
+    l.status === 'running' &&
+    r.status === 'running' &&
+    ((l.addedMin || 0) > (b.addedMin || 0) ||
+      (typeof b.timerEndAt === 'number' &&
+        typeof l.timerEndAt === 'number' &&
+        l.timerEndAt - b.timerEndAt > 5000));
+  const rExtended =
+    l.status === 'running' &&
+    r.status === 'running' &&
+    ((r.addedMin || 0) > (b.addedMin || 0) ||
+      (typeof b.timerEndAt === 'number' &&
+        typeof r.timerEndAt === 'number' &&
+        r.timerEndAt - b.timerEndAt > 5000));
+  const lExtendWins = lExtended && !rExtended;
+  const rExtendWins = rExtended && !lExtended;
+
+  const skipFields = new Set<keyof MealStep>(['id', 'timerSyncedAt', 'timerEndAt']);
+
   for (const key of keys) {
-    if (key === 'id' || key === 'timerSyncedAt' || key === 'timerEndAt') continue;
+    if (skipFields.has(key)) continue;
+
+    // Done beats Silence/Pause/live tick updates without conflict
+    if (lDoneWins || rDoneWins) {
+      const winner = lDoneWins ? l : r;
+      if (
+        key === 'status' ||
+        key === 'actualStartMin' ||
+        key === 'actualEndMin' ||
+        key === 'remainingSec' ||
+        key === 'alarmMutedAt'
+      ) {
+        if (key === 'alarmMutedAt' || winner[key] === undefined) {
+          delete out[key];
+        } else {
+          out[key] = winner[key];
+        }
+        continue;
+      }
+    }
+
+    if (bothNewlyDone) {
+      if (key === 'status') {
+        out.status = 'done';
+        continue;
+      }
+      if (key === 'remainingSec') {
+        out.remainingSec = 0;
+        continue;
+      }
+      if (key === 'alarmMutedAt') {
+        delete out.alarmMutedAt;
+        continue;
+      }
+      if (key === 'actualEndMin') {
+        if (typeof l.actualEndMin === 'number' && typeof r.actualEndMin === 'number') {
+          out.actualEndMin = Math.min(l.actualEndMin, r.actualEndMin);
+        } else {
+          out.actualEndMin = l.actualEndMin ?? r.actualEndMin;
+        }
+        continue;
+      }
+      if (key === 'actualStartMin') {
+        if (typeof l.actualStartMin === 'number' && typeof r.actualStartMin === 'number') {
+          out.actualStartMin = Math.min(l.actualStartMin, r.actualStartMin);
+        } else {
+          out.actualStartMin = l.actualStartMin ?? r.actualStartMin;
+        }
+        continue;
+      }
+    }
+
+    // Extend (+5m) beats Silence cleanly on running steps
+    if (lExtendWins || rExtendWins) {
+      const winner = lExtendWins ? l : r;
+      if (key === 'remainingSec' || key === 'addedMin' || key === 'alarmMutedAt') {
+        if (winner[key] === undefined) {
+          delete out[key];
+        } else {
+          out[key] = winner[key];
+        }
+        if (key === 'remainingSec') {
+          if (winner.timerEndAt !== undefined) out.timerEndAt = winner.timerEndAt;
+          else delete out.timerEndAt;
+          if (winner.timerSyncedAt !== undefined) out.timerSyncedAt = winner.timerSyncedAt;
+          else delete out.timerSyncedAt;
+        }
+        continue;
+      }
+    }
+
+    // Concurrent Silence: pick newer timestamp cleanly without conflict
+    if (key === 'alarmMutedAt') {
+      if (typeof l.alarmMutedAt === 'number' && typeof r.alarmMutedAt === 'number') {
+        out.alarmMutedAt = Math.max(l.alarmMutedAt, r.alarmMutedAt);
+        continue;
+      }
+    }
+
     // Allow running remainingSec ticks to take the newer timestamp or intentional shift, or yield to status transitions without flagging a conflict
     if (key === 'remainingSec') {
       const localStatusChanged = l.status !== b.status;
@@ -349,6 +468,7 @@ function mergeStep(
         continue;
       }
     }
+
     out[key] = mergeScalar(
       b[key],
       l[key],
@@ -361,6 +481,7 @@ function mergeStep(
 
   if (out.status !== 'running') {
     delete out.timerEndAt;
+    delete out.alarmMutedAt;
   }
 
   return out as unknown as MealStep;
@@ -449,6 +570,8 @@ function mergeEvent(
     'name',
     'date',
     'notes',
+    'clockMode',
+    'autoPreheatsEnabled',
     'targetDinnerMin',
     'simulatedNowMin',
     'simTimeOverridden',
@@ -646,6 +769,11 @@ export function summarizeWorkspaceDiff(
     }
     if (cEv.notes !== tEv.notes || cEv.targetDinnerMin !== tEv.targetDinnerMin) {
       changes.push(`Reverts event details/notes in "${tEv.name}"`);
+    }
+    if ((cEv.clockMode ?? 'planning') !== (tEv.clockMode ?? 'planning')) {
+      changes.push(
+        `Changes clock mode in "${tEv.name}" (${cEv.clockMode ?? 'planning'} → ${tEv.clockMode ?? 'planning'})`
+      );
     }
   }
   for (const [id, cEv] of curEvMap.entries()) {

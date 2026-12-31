@@ -1,4 +1,12 @@
-import type { Appliance, MealStep, ScheduledStep, ScheduleResult, TempTransition } from './types';
+import type {
+  Appliance,
+  MealEvent,
+  MealItem,
+  MealStep,
+  ScheduledStep,
+  ScheduleResult,
+  TempTransition,
+} from './types';
 
 interface Interval {
   stepId: string;
@@ -13,6 +21,13 @@ interface Interval {
 
 export const AMBIENT_TEMP_F = 70;
 export const DEFAULT_PREHEAT_BASELINE_TEMP = 400;
+export const MID_COOK_PREHEAT_THRESHOLD_F = 15;
+export const IDLE_OVEN_COOLDOWN_MIN = 60;
+export const PREHEAT_ITEM_NAME = 'Appliance Preheats';
+
+export function isSystemPreheatItem(item: Pick<MealItem, 'id' | 'name'>): boolean {
+  return item.id.startsWith('preheats-') || item.name === PREHEAT_ITEM_NAME;
+}
 
 export function applianceNeedsPreheat(appliance: Appliance): boolean {
   return appliance.needsPreheat ?? appliance.hasTemperature;
@@ -62,23 +77,31 @@ export function getInitialPreheatDurationMin(targetTemp: number, appliance: Appl
 export function getRequiredTempTransition(
   fromTemp: number | undefined,
   toTemp: number | undefined,
-  appliance: Appliance
+  appliance: Appliance,
+  idleGapMin = 0
 ): { type: 'preheat' | 'cooldown'; durationMin: number } | null {
   if (!appliance.hasTemperature || fromTemp === undefined || toTemp === undefined) {
     return null;
   }
-  const diff = toTemp - fromTemp;
-  if (Math.abs(diff) <= appliance.tempTolerance) {
-    return null;
-  }
-  if (diff > 0) {
+  if (idleGapMin >= IDLE_OVEN_COOLDOWN_MIN) {
     if (!applianceNeedsPreheat(appliance)) {
+      return null;
+    }
+    const durationMin = estimatePreheatDurationMin(AMBIENT_TEMP_F, toTemp, appliance);
+    return durationMin > 0 ? { type: 'preheat', durationMin } : null;
+  }
+  const diff = toTemp - fromTemp;
+  if (diff > 0) {
+    if (diff < MID_COOK_PREHEAT_THRESHOLD_F || !applianceNeedsPreheat(appliance)) {
       return null;
     }
     const durationMin = estimatePreheatDurationMin(fromTemp, toTemp, appliance);
     return durationMin > 0 ? { type: 'preheat', durationMin } : null;
   }
   const absDiff = Math.abs(diff);
+  if (absDiff <= appliance.tempTolerance) {
+    return null;
+  }
   const durationMin =
     appliance.cooldownBufferMin !== undefined && appliance.cooldownBufferMin >= 0
       ? appliance.cooldownBufferMin
@@ -99,21 +122,22 @@ function findValidPlacement(
   existing: Interval[],
   sharedAnchorStepIds?: Set<string>,
   stepMode?: string,
-  stepKind?: 'cooking' | 'preheat'
+  stepKind?: 'cooking' | 'preheat',
+  hasExplicitPreheatPrereq = false
 ): { valid: boolean; row: number } {
   if (slots > appliance.capacity) {
     // Even if misconfigured, allow at row 0 so scheduler never infinite-loops
     return { valid: existing.every((iv) => iv.end <= start || iv.start >= end), row: 0 };
   }
 
-  // Enforce preheat/cooldown transition gaps between sequential uses when temperature changes > tolerance
-  // (Skip when either step is already an explicit preheat step)
+  // Enforce preheat/cooldown transition gaps between sequential uses when temperature changes
+  // (Skip when either step is already an explicit preheat step; skip upward preheat gap if explicit preheat prereq governs it)
   if (appliance.hasTemperature && temp !== undefined && stepKind !== 'preheat') {
     for (const iv of existing) {
       if (iv.temp === undefined || iv.stepKind === 'preheat') continue;
       if (iv.end <= start) {
         const trans = getRequiredTempTransition(iv.temp, temp, appliance);
-        if (trans && start - iv.end < trans.durationMin) {
+        if (trans && !(hasExplicitPreheatPrereq && trans.type === 'preheat') && start - iv.end < trans.durationMin) {
           return { valid: false, row: 0 };
         }
       } else if (iv.start >= end) {
@@ -467,6 +491,10 @@ export function computeSchedule(
       }
       const sortedCandidates = Array.from(candidates).sort((a, b) => b - a);
 
+      const hasExplicitPreheatPrereq = Array.from(prereqs.get(id) ?? []).some(
+        (pId) => stepMap.get(pId)?.stepKind === 'preheat'
+      );
+
       for (const candEnd of sortedCandidates) {
         const candStart = candEnd - duration;
         const check = findValidPlacement(
@@ -478,7 +506,8 @@ export function computeSchedule(
           appIntervals,
           undefined,
           tryMode,
-          step.stepKind
+          step.stepKind,
+          hasExplicitPreheatPrereq
         );
         if (check.valid) {
           if (supportsReq && candEnd > bestMatchEnd) {
@@ -626,7 +655,8 @@ export function computeSchedule(
         app,
         appIntervals,
         undefined,
-        step.applianceMode
+        step.applianceMode,
+        step.stepKind
       );
       liveStart.set(id, s);
       liveEnd.set(id, e);
@@ -650,6 +680,7 @@ export function computeSchedule(
         slots: step.slotsRequired,
         temp: step.temperature,
         mode: effDoneMode,
+        stepKind: step.stepKind,
         row: check.row,
       });
     } else {
@@ -672,7 +703,8 @@ export function computeSchedule(
         app,
         appIntervals,
         undefined,
-        effRunMode
+        effRunMode,
+        step.stepKind
       );
       liveStart.set(id, s);
       liveEnd.set(id, e);
@@ -692,6 +724,7 @@ export function computeSchedule(
         slots: step.slotsRequired,
         temp: step.temperature,
         mode: effRunMode,
+        stepKind: step.stepKind,
         row: check.row,
       });
     }
@@ -812,6 +845,10 @@ export function computeSchedule(
         modesToTry.push(isPreferredMode ? app.supportedModes?.[0] : step.applianceMode);
       }
 
+      const hasExplicitPreheatPrereq = Array.from(prereqs.get(id) ?? []).some(
+        (pId) => stepMap.get(pId)?.stepKind === 'preheat'
+      );
+
       for (const tryMode of modesToTry) {
         for (const candStart of sortedCandidates) {
           const candEnd = candStart + duration;
@@ -824,7 +861,8 @@ export function computeSchedule(
             appIntervals,
             sharedAnchors,
             tryMode,
-            step.stepKind
+            step.stepKind,
+            hasExplicitPreheatPrereq
           );
           if (check.valid) {
             const isExactMatch =
@@ -966,12 +1004,19 @@ export function computeSchedule(
         }
       }
       if (prevTemp !== undefined && prevStepId && prevStepKind !== 'preheat') {
-        const trans = getRequiredTempTransition(prevTemp, s.temperature, resolvedApp);
-        if (trans) {
+        const idleGapMin = startMin - latestPrevEnd;
+        const trans = getRequiredTempTransition(prevTemp, s.temperature, resolvedApp, idleGapMin);
+        const hasExplicitPreheatPrereq = Array.from(prereqs.get(s.id) ?? []).some(
+          (pId) => stepMap.get(pId)?.stepKind === 'preheat'
+        );
+        if (trans && !(trans.type === 'preheat' && hasExplicitPreheatPrereq)) {
           transitionBefore = {
             type: trans.type,
             durationMin: trans.durationMin,
-            fromTemp: prevTemp,
+            fromTemp:
+              trans.type === 'preheat' && idleGapMin >= IDLE_OVEN_COOLDOWN_MIN
+                ? AMBIENT_TEMP_F
+                : prevTemp,
             toTemp: s.temperature,
             fromStepId: prevStepId,
           };
@@ -1075,4 +1120,454 @@ export function computeRemainingSecFromStart(
 ): number {
   const elapsedMin = Math.max(0, nowExactMin - actualStartMin);
   return Math.max(0, Math.round((Math.max(1, totalDurationMin) - elapsedMin) * 60));
+}
+
+export interface ReconcileAutoPreheatsOptions {
+  pullUpEarlyDependents?: boolean;
+  nowMin?: number;
+  forceResetSkips?: boolean;
+}
+
+function normalizeForEquality(value: unknown): unknown {
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(normalizeForEquality);
+  }
+  const obj = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(obj).sort()) {
+    if (key === 'updatedAt') continue;
+    const v = obj[key];
+    if (v === undefined) continue;
+    sorted[key] = normalizeForEquality(v);
+  }
+  return sorted;
+}
+
+function eventsEqualIgnoringTimestamps(a: MealEvent, b: MealEvent): boolean {
+  return JSON.stringify(normalizeForEquality(a)) === JSON.stringify(normalizeForEquality(b));
+}
+
+/**
+ * Pure, idempotent reconciler that keeps automatic appliance preheat steps in sync with
+ * cooking steps, temperatures, idle gaps, and appliance preheat baselines.
+ */
+export function reconcileAutoPreheats(
+  event: MealEvent,
+  appliances: Appliance[],
+  options?: ReconcileAutoPreheatsOptions
+): { event: MealEvent; changed: boolean } {
+  const resetSkips = Boolean(options?.forceResetSkips);
+  const enabled = event.autoPreheatsEnabled !== false;
+
+  // Separate system preheat bucket items from regular dishes
+  const systemItems = event.mealItems.filter((it) => isSystemPreheatItem(it));
+  const regularItems = event.mealItems.filter((it) => !isSystemPreheatItem(it));
+
+  const pendingAutoById = new Map<string, MealStep>();
+  const preservedSystemPreheats: MealStep[] = [];
+  const allPreservedPreheatSteps = new Map<string, MealStep>();
+
+  for (const it of systemItems) {
+    for (const s of it.steps) {
+      if (s.stepKind === 'preheat' && s.autoGeneratedPreheat !== false && s.status === 'pending') {
+        pendingAutoById.set(s.id, s);
+      } else {
+        preservedSystemPreheats.push(s);
+        if (s.stepKind === 'preheat') {
+          allPreservedPreheatSteps.set(s.id, s);
+        }
+      }
+    }
+  }
+
+  for (const it of regularItems) {
+    for (const s of it.steps) {
+      if (s.stepKind === 'preheat') {
+        allPreservedPreheatSteps.set(s.id, s);
+      }
+    }
+  }
+
+  const pendingAutoIds = new Set(pendingAutoById.keys());
+  const preheatItemId = systemItems[0]?.id ?? `preheats-${event.id}`;
+
+  // Helper to apply final meal items cleanly and check real diffs
+  const finalize = (
+    nextRegularItems: MealItem[],
+    nextSystemSteps: MealStep[]
+  ): { event: MealEvent; changed: boolean } => {
+    const nextMealItems = [...nextRegularItems];
+    if (nextSystemSteps.length > 0) {
+      const existingSys = systemItems[0];
+      nextMealItems.push({
+        id: existingSys?.id ?? preheatItemId,
+        name: PREHEAT_ITEM_NAME,
+        course: 'Prep / Other',
+        rawNotes: existingSys?.rawNotes ?? 'Standalone appliance preheat tasks & alerts.',
+        convertedNotes: existingSys?.convertedNotes ?? 'Standalone appliance preheat tasks & alerts.',
+        finishConstraint: { mode: 'after_target' },
+        steps: nextSystemSteps,
+        manualChangeLog: existingSys?.manualChangeLog ?? [],
+        updatedAt: existingSys?.updatedAt ?? event.updatedAt,
+      });
+    }
+    const candidate: MealEvent = {
+      ...event,
+      mealItems: nextMealItems,
+    };
+    if (eventsEqualIgnoringTimestamps(event, candidate)) {
+      return { event, changed: false };
+    }
+    return { event: candidate, changed: true };
+  };
+
+  if (!enabled) {
+    const nextRegular = regularItems.map((it) => {
+      const nextSteps = it.steps.map((s) => {
+        const nextDeps = s.dependencies.filter((d) => !pendingAutoIds.has(d));
+        const nextReady = s.readyBeforeIds.filter((d) => !pendingAutoIds.has(d));
+        const nextSkip = resetSkips ? undefined : s.skipAutoPreheat;
+        const depsChanged = nextDeps.length !== s.dependencies.length;
+        const readyChanged = nextReady.length !== s.readyBeforeIds.length;
+        const skipChanged = nextSkip !== s.skipAutoPreheat;
+        if (!depsChanged && !readyChanged && !skipChanged) return s;
+        const updated: MealStep = {
+          ...s,
+          dependencies: nextDeps,
+          readyBeforeIds: nextReady,
+        };
+        if (nextSkip) updated.skipAutoPreheat = nextSkip;
+        else delete updated.skipAutoPreheat;
+        return updated;
+      });
+      return nextSteps.every((s, idx) => s === it.steps[idx]) ? it : { ...it, steps: nextSteps };
+    });
+    return finalize(nextRegular, preservedSystemPreheats);
+  }
+
+  // Build original dependency map (before stripping pending auto-preheats) for matching existing steps
+  const origDepsByStepId = new Map<string, string[]>();
+  const workingRegularItems: MealItem[] = regularItems.map((it) => ({
+    ...it,
+    steps: it.steps.map((s) => {
+      origDepsByStepId.set(s.id, s.dependencies);
+      if (resetSkips && s.skipAutoPreheat) {
+        const copy = { ...s };
+        delete copy.skipAutoPreheat;
+        return copy;
+      }
+      return s;
+    }),
+  }));
+
+  // Build cooking-only flat steps (excluding pending auto-managed preheats) so we can find true batches
+  const cookingOnlySteps: MealStep[] = [];
+  const allItemsForFlatten: MealItem[] = [
+    ...workingRegularItems,
+    ...(preservedSystemPreheats.length > 0
+      ? [
+          {
+            id: preheatItemId,
+            name: PREHEAT_ITEM_NAME,
+            course: 'Prep / Other' as const,
+            rawNotes: '',
+            convertedNotes: '',
+            finishConstraint: { mode: 'after_target' as const },
+            steps: preservedSystemPreheats,
+            manualChangeLog: [],
+            updatedAt: event.updatedAt,
+          },
+        ]
+      : []),
+  ];
+
+  for (const item of allItemsForFlatten) {
+    const itemStepIds = new Set(item.steps.map((s) => s.id));
+    for (const step of item.steps) {
+      if (step.movedToPrepAhead) continue;
+      const hasIntraDependent = item.steps.some(
+        (other) =>
+          other.id !== step.id &&
+          (other.dependencies.includes(step.id) || step.readyBeforeIds.includes(other.id))
+      );
+      const isTerminal = !hasIntraDependent || !itemStepIds.has(step.id);
+      const mustFinish = item.finishConstraint.mode !== 'after_target' && step.mustFinishByDinner;
+      cookingOnlySteps.push({
+        ...step,
+        dish: item.name,
+        mustFinishByDinner: mustFinish,
+        finishConstraint:
+          item.finishConstraint.mode === 'after_target' || isTerminal
+            ? item.finishConstraint
+            : { mode: 'at_target' },
+        dependencies: step.dependencies.filter((d) => !pendingAutoIds.has(d)),
+        readyBeforeIds: step.readyBeforeIds.filter((d) => !pendingAutoIds.has(d)),
+      });
+    }
+  }
+
+  const cookingSchedule = computeSchedule(
+    cookingOnlySteps,
+    appliances,
+    event.targetDinnerMin,
+    options?.nowMin,
+    { pullUpEarlyDependents: options?.pullUpEarlyDependents }
+  );
+
+  if (cookingSchedule.cycleError) {
+    return { event, changed: false };
+  }
+
+  const schedById = new Map(cookingSchedule.steps.map((s) => [s.id, s]));
+  const usedExistingAutoIds = new Set<string>();
+  const usedNewIds = new Set<string>();
+  for (const it of event.mealItems) {
+    for (const s of it.steps) {
+      if (!pendingAutoIds.has(s.id)) usedNewIds.add(s.id);
+    }
+  }
+
+  const nextAutoPreheats: MealStep[] = [];
+  const assignedPreheatDeps = new Map<string, Set<string>>();
+
+  const addAssignedDep = (cookingStepId: string, preheatId: string) => {
+    let set = assignedPreheatDeps.get(cookingStepId);
+    if (!set) {
+      set = new Set();
+      assignedPreheatDeps.set(cookingStepId, set);
+    }
+    set.add(preheatId);
+  };
+
+  for (const app of appliances) {
+    if (!applianceNeedsPreheat(app)) continue;
+    const appSteps = cookingSchedule.steps
+      .filter(
+        (s) =>
+          s.resolvedApplianceId === app.id &&
+          s.stepKind !== 'preheat' &&
+          s.temperature !== undefined
+      )
+      .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin || a.id.localeCompare(b.id));
+
+    if (appSteps.length === 0) continue;
+
+    // Group overlapping cooking steps into chronological batches (shared oven runs)
+    interface CookBatch {
+      steps: ScheduledStep[];
+      startMin: number;
+      endMin: number;
+      startTemp: number;
+      endTemp: number;
+    }
+    const batches: CookBatch[] = [];
+    for (const s of appSteps) {
+      const last = batches[batches.length - 1];
+      if (last && s.startMin < last.endMin) {
+        last.steps.push(s);
+        if (s.endMin > last.endMin) last.endMin = s.endMin;
+      } else {
+        batches.push({
+          steps: [s],
+          startMin: s.startMin,
+          endMin: s.endMin,
+          startTemp: s.temperature!,
+          endTemp: s.temperature!,
+        });
+      }
+    }
+    for (const b of batches) {
+      const startSteps = b.steps.filter((s) => s.startMin === b.startMin);
+      const endSteps = b.steps.filter((s) => s.endMin === b.endMin);
+      b.startTemp = Math.max(...startSteps.map((s) => s.temperature!));
+      b.endTemp = Math.max(...endSteps.map((s) => s.temperature!));
+    }
+
+    for (let idx = 0; idx < batches.length; idx++) {
+      const batch = batches[idx];
+      let kind: 'initial' | 'idle' | 'jump' | null = null;
+      let fromTemp = AMBIENT_TEMP_F;
+      let prevBatchStepIds: string[] = [];
+      let idleGapMin = 0;
+
+      if (idx === 0) {
+        kind = 'initial';
+        fromTemp = AMBIENT_TEMP_F;
+      } else {
+        const prevBatch = batches[idx - 1];
+        idleGapMin = batch.startMin - prevBatch.endMin;
+        if (idleGapMin >= IDLE_OVEN_COOLDOWN_MIN) {
+          kind = 'idle';
+          fromTemp = AMBIENT_TEMP_F;
+        } else if (batch.startTemp - prevBatch.endTemp >= MID_COOK_PREHEAT_THRESHOLD_F) {
+          kind = 'jump';
+          fromTemp = prevBatch.endTemp;
+          prevBatchStepIds = prevBatch.steps.map((x) => x.id).sort();
+        }
+      }
+
+      if (!kind) continue;
+
+      const eligibleSteps = batch.steps.filter((s) => !s.skipAutoPreheat);
+      if (eligibleSteps.length === 0) continue;
+
+      // Preserve existing active/done or manual preheat step on this appliance if already linked
+      let preservedMatchId: string | null = null;
+      for (const bs of batch.steps) {
+        const origDeps = origDepsByStepId.get(bs.id) ?? bs.dependencies;
+        for (const depId of origDeps) {
+          const preserved = allPreservedPreheatSteps.get(depId);
+          if (!preserved) continue;
+          const preservedSched = schedById.get(depId);
+          const sameApp =
+            preserved.applianceId === app.id ||
+            preservedSched?.resolvedApplianceId === app.id;
+          if (sameApp) {
+            preservedMatchId = preserved.id;
+            break;
+          }
+        }
+        if (preservedMatchId) break;
+      }
+
+      if (preservedMatchId) {
+        for (const es of eligibleSteps) {
+          if (es.status === 'pending') {
+            addAssignedDep(es.id, preservedMatchId);
+          }
+        }
+        continue;
+      }
+
+      // Never create a retroactive pending preheat when every eligible step already started/finished
+      const pendingEligible = eligibleSteps.filter((s) => s.status === 'pending');
+      if (pendingEligible.length === 0) continue;
+
+      // Match an existing pending auto-managed preheat step if possible
+      let existing: MealStep | undefined;
+      for (const es of eligibleSteps) {
+        const origDeps = origDepsByStepId.get(es.id) ?? [];
+        const matchId = origDeps.find(
+          (d) => pendingAutoById.has(d) && !usedExistingAutoIds.has(d)
+        );
+        if (matchId) {
+          existing = pendingAutoById.get(matchId);
+          break;
+        }
+      }
+      const defaultId = `auto-preheat-${app.id}-${eligibleSteps[0].id}`;
+      if (!existing && pendingAutoById.has(defaultId) && !usedExistingAutoIds.has(defaultId)) {
+        existing = pendingAutoById.get(defaultId);
+      }
+
+      const isManualDur = Boolean(existing?.preheatDurationManual);
+      const durationMin = isManualDur
+        ? Math.max(1, existing!.durationMin)
+        : estimatePreheatDurationMin(fromTemp, batch.startTemp, app);
+      if (durationMin <= 0) continue;
+
+      let preheatId: string;
+      if (existing) {
+        preheatId = existing.id;
+        usedExistingAutoIds.add(existing.id);
+      } else {
+        preheatId = defaultId;
+        let suffix = 2;
+        while (usedNewIds.has(preheatId)) {
+          preheatId = `${defaultId}-${suffix++}`;
+        }
+      }
+      usedNewIds.add(preheatId);
+
+      const modeSource =
+        pendingEligible.find((s) => s.effectiveMode || s.applianceMode) ??
+        eligibleSteps.find((s) => s.effectiveMode || s.applianceMode);
+      const modeLabel = modeSource ? modeSource.effectiveMode ?? modeSource.applianceMode : undefined;
+      const targetNames =
+        eligibleSteps.length === 1
+          ? eligibleSteps[0].title
+          : `${eligibleSteps[0].title} (+${eligibleSteps.length - 1})`;
+
+      const title = `Preheat ${app.name}${modeLabel ? ` (${modeLabel})` : ''} to ${batch.startTemp}°F`;
+      const notes =
+        kind === 'initial'
+          ? `Initial preheat before ${targetNames}`
+          : kind === 'idle'
+          ? `Fresh preheat after ${Math.round(idleGapMin)}m idle before ${targetNames}`
+          : `Preheat from ${fromTemp}°F to ${batch.startTemp}°F before ${targetNames}`;
+
+      const preheatStep: MealStep = {
+        id: preheatId,
+        title,
+        dish: PREHEAT_ITEM_NAME,
+        stepKind: 'preheat',
+        preheatDurationManual: isManualDur,
+        autoGeneratedPreheat: true,
+        durationMin,
+        applianceId: app.id,
+        ...(modeLabel ? { applianceMode: modeLabel, modePreference: 'preferred' as const } : {}),
+        slotsRequired: app.capacity,
+        temperature: batch.startTemp,
+        dependencies: kind === 'jump' ? prevBatchStepIds : [],
+        readyBeforeIds: [],
+        mustFinishByDinner: false,
+        requiresTimer: true,
+        ...(existing?.pinnedStartMin !== undefined
+          ? { pinnedStartMin: existing.pinnedStartMin }
+          : {}),
+        notes,
+        status: 'pending',
+        remainingSec: durationMin * 60,
+        addedMin: existing?.addedMin ?? 0,
+      };
+
+      nextAutoPreheats.push(preheatStep);
+      for (const es of pendingEligible) {
+        addAssignedDep(es.id, preheatId);
+      }
+    }
+  }
+
+  // Rewrite dependencies on regular dish steps (remove pruned auto-preheats, add assigned ones)
+  const nextRegularItems = workingRegularItems.map((it) => {
+    const nextSteps = it.steps.map((s) => {
+      const cleanedDeps = s.dependencies.filter((d) => !pendingAutoIds.has(d));
+      const add = assignedPreheatDeps.get(s.id);
+      const nextDeps = add
+        ? Array.from(new Set([...cleanedDeps, ...add]))
+        : cleanedDeps;
+      const nextReady = s.readyBeforeIds.filter((d) => !pendingAutoIds.has(d));
+
+      const depsChanged =
+        nextDeps.length !== s.dependencies.length ||
+        nextDeps.some((d, i) => d !== s.dependencies[i]);
+      const readyChanged = nextReady.length !== s.readyBeforeIds.length;
+
+      if (!depsChanged && !readyChanged) return s;
+      return {
+        ...s,
+        dependencies: nextDeps,
+        readyBeforeIds: nextReady,
+      };
+    });
+    return nextSteps.every((s, idx) => s === it.steps[idx]) ? it : { ...it, steps: nextSteps };
+  });
+
+  // Also ensure preserved system preheats don't carry dangling refs to removed pending auto-preheats
+  const nextPreservedSystem = preservedSystemPreheats.map((s) => {
+    const nextDeps = s.dependencies.filter((d) => !pendingAutoIds.has(d));
+    const nextReady = s.readyBeforeIds.filter((d) => !pendingAutoIds.has(d));
+    if (
+      nextDeps.length === s.dependencies.length &&
+      nextReady.length === s.readyBeforeIds.length
+    ) {
+      return s;
+    }
+    return { ...s, dependencies: nextDeps, readyBeforeIds: nextReady };
+  });
+
+  return finalize(nextRegularItems, [...nextPreservedSystem, ...nextAutoPreheats]);
 }

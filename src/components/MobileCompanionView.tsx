@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type {
   Appliance,
+  EventClockMode,
   GroceryExtraAdjustment,
   GroceryItemStatus,
   MealEvent,
@@ -60,6 +61,8 @@ interface MobileCompanionViewProps {
   dishColorMap: Map<string, string>;
   mutedAlarms: Set<string>;
   nowMin: number;
+  clockMode: EventClockMode;
+  isAutoSim: boolean;
   targetDinnerMin: number;
   dinnerDeltaMin: number;
   soundEnabled: boolean;
@@ -73,6 +76,7 @@ interface MobileCompanionViewProps {
   activeTab: CompanionTab;
   onChangeTab: (tab: CompanionTab) => void;
   onSelectEvent: (eventId: string) => void;
+  onChangeClockMode: (mode: EventClockMode) => void;
   onOpenSync: () => void;
   onOpenSettings: () => void;
   onOpenEvents: () => void;
@@ -130,6 +134,8 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
   dishColorMap,
   mutedAlarms,
   nowMin,
+  clockMode,
+  isAutoSim,
   targetDinnerMin,
   dinnerDeltaMin,
   soundEnabled,
@@ -143,6 +149,7 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
   activeTab,
   onChangeTab,
   onSelectEvent,
+  onChangeClockMode,
   onOpenSync,
   onOpenSettings,
   onOpenEvents,
@@ -169,6 +176,8 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const [simPopoverOpen, setSimPopoverOpen] = useState(false);
+  const simPopoverRef = useRef<HTMLDivElement | null>(null);
 
   // Recipes state
   const [recipeQuery, setRecipeQuery] = useState('');
@@ -186,15 +195,32 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
   const [prepFilter, setPrepFilter] = useState<PrepLeadFilter>('all');
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen && !simPopoverOpen) return;
     const onDocClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      if (menuOpen && menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setMenuOpen(false);
+      }
+      if (
+        simPopoverOpen &&
+        simPopoverRef.current &&
+        !simPopoverRef.current.contains(e.target as Node)
+      ) {
+        setSimPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setSimPopoverOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, [menuOpen]);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen, simPopoverOpen]);
 
   const applianceMap = useMemo(
     () => new Map(appliances.map((a) => [a.id, a])),
@@ -309,6 +335,51 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          {clockMode === 'planning' && (
+            <div ref={simPopoverRef} style={{ position: 'relative' }}>
+              <button
+                type="button"
+                className="companion-sim-pill"
+                aria-expanded={simPopoverOpen}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setSimPopoverOpen((v) => !v);
+                }}
+                title="Event is in Planning (simulated clock) mode — tap to view or switch to live"
+              >
+                <Clock size={11} />
+                <span>Planning</span>
+              </button>
+              {simPopoverOpen && (
+                <div
+                  className="companion-sim-popover"
+                  aria-label="Planning mode details"
+                >
+                  <div className="companion-sim-popover-title">Planning Mode</div>
+                  <div className="companion-sim-popover-meta">
+                    Simulated time:{' '}
+                    <strong className="mono">{formatTimeMin(nowMin)}</strong>{' '}
+                    <span>({isAutoSim ? 'Auto' : 'Custom'})</span>
+                  </div>
+                  <div className="companion-sim-popover-note">
+                    Clock mode syncs across all devices for this event.
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: '100%', justifyContent: 'center', fontSize: '0.78rem' }}
+                    onClick={() => {
+                      setSimPopoverOpen(false);
+                      onChangeClockMode('execution');
+                    }}
+                  >
+                    <Clock size={13} /> Switch to Execution (Live)
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             className={`btn btn-secondary companion-icon-btn ${
@@ -361,7 +432,10 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
             <button
               type="button"
               className="btn btn-secondary companion-icon-btn"
-              onClick={() => setMenuOpen((v) => !v)}
+              onClick={() => {
+                setSimPopoverOpen(false);
+                setMenuOpen((v) => !v);
+              }}
               aria-label="Companion menu"
               aria-expanded={menuOpen}
             >
@@ -369,6 +443,20 @@ export const MobileCompanionView: React.FC<MobileCompanionViewProps> = ({
             </button>
             {menuOpen && (
               <div className="companion-menu-popover" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="companion-menu-item"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onChangeClockMode(clockMode === 'planning' ? 'execution' : 'planning');
+                  }}
+                >
+                  <Clock size={15} />
+                  {clockMode === 'planning'
+                    ? 'Switch to Execution (Live)'
+                    : 'Switch to Planning Mode'}
+                </button>
                 <button
                   type="button"
                   role="menuitem"

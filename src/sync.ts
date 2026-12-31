@@ -86,13 +86,18 @@ export function prepareWorkspaceForPush(ws: ThymeLineWorkspace): ThymeLineWorksp
           itChanged = true;
           return { ...s, remainingSec: remSec, timerEndAt: endAt, timerSyncedAt: now };
         }
-        if (s.timerSyncedAt !== undefined || s.timerEndAt !== undefined) {
+        if (
+          s.timerSyncedAt !== undefined ||
+          s.timerEndAt !== undefined ||
+          s.alarmMutedAt !== undefined
+        ) {
           changed = true;
           evChanged = true;
           itChanged = true;
           const next = { ...s };
           delete next.timerSyncedAt;
           delete next.timerEndAt;
+          delete next.alarmMutedAt;
           return next;
         }
         return s;

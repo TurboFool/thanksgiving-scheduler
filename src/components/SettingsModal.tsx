@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Settings, Volume2, Bell, KeyRound, Clock, Smartphone } from 'lucide-react';
-import type { AppSettings } from '../types';
+import type { AppSettings, EventClockMode } from '../types';
 import { soundManager } from '../audio';
 import {
   getNotificationPermission,
@@ -10,6 +10,8 @@ import {
 
 interface SettingsModalProps {
   settings: AppSettings;
+  clockMode?: EventClockMode;
+  activeEventName?: string;
   simulatedNowMin: number;
   simTimeOverridden?: boolean;
   companionOverride?: 'auto' | 'companion' | 'full';
@@ -17,7 +19,8 @@ interface SettingsModalProps {
   onSave: (
     nextSettings: AppSettings,
     nextSimulatedNowMin?: number,
-    nextSimTimeOverridden?: boolean
+    nextSimTimeOverridden?: boolean,
+    nextClockMode?: EventClockMode
   ) => void;
   onClose: () => void;
 }
@@ -37,6 +40,8 @@ function timeInputToMin(val: string, fallback: number): number {
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
+  clockMode,
+  activeEventName,
   simulatedNowMin,
   simTimeOverridden = false,
   companionOverride = 'auto',
@@ -44,6 +49,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSave,
   onClose,
 }) => {
+  const initialUseSim = clockMode ? clockMode === 'planning' : settings.useSimulatedClock;
   const [geminiApiKey, setGeminiApiKey] = useState(settings.geminiApiKey);
   const [syncPasscode, setSyncPasscode] = useState(settings.syncPasscode);
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(settings.autoSyncEnabled !== false);
@@ -57,13 +63,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     settings.pullUpEarlyDependents !== false
   );
   const [notifPermission, setNotifPermission] = useState(getNotificationPermission());
-  const [useSimulatedClock, setUseSimulatedClock] = useState(settings.useSimulatedClock);
+  const [useSimulatedClock, setUseSimulatedClock] = useState(initialUseSim);
   const [simMin, setSimMin] = useState(simulatedNowMin);
   const [simOverridden, setSimOverridden] = useState(simTimeOverridden);
   const [voiceTestStatus, setVoiceTestStatus] = useState<string | null>(null);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const nextClockMode: EventClockMode = useSimulatedClock ? 'planning' : 'execution';
     onSave(
       {
         ...settings,
@@ -79,7 +86,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         simulatedNowMin: simMin,
       },
       simMin,
-      simOverridden
+      simOverridden,
+      nextClockMode
     );
     onClose();
   };
@@ -264,7 +272,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div className="section-label">
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Clock size={12} /> Planning vs. Execution Mode
+                  <Clock size={12} /> Clock Mode{activeEventName ? ` — ${activeEventName}` : ''} (Synced across devices)
                 </span>
               </div>
 

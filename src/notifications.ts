@@ -1,4 +1,5 @@
 let notificationsEnabled = true;
+const activeNotifications = new Map<string, Notification>();
 
 export function setBrowserNotificationsEnabled(enabled: boolean) {
   notificationsEnabled = enabled;
@@ -31,6 +32,22 @@ export interface BrowserNotificationOptions {
   force?: boolean;
 }
 
+export function closeBrowserNotification(tag: string) {
+  const existing = activeNotifications.get(tag);
+  if (!existing) return;
+  activeNotifications.delete(tag);
+  try {
+    existing.close();
+  } catch {
+    // ignore close errors
+  }
+}
+
+export function closeStepNotifications(stepId: string) {
+  closeBrowserNotification(`done-${stepId}`);
+  closeBrowserNotification(`warn5-${stepId}`);
+}
+
 export function sendBrowserNotification(
   title: string,
   options: BrowserNotificationOptions = {}
@@ -40,11 +57,20 @@ export function sendBrowserNotification(
   if (window.Notification.permission !== 'granted') return false;
 
   try {
+    const tag = options.tag;
     const notif = new window.Notification(title, {
       body: options.body,
-      tag: options.tag,
+      tag,
       requireInteraction: options.requireInteraction ?? false,
     });
+    if (tag) {
+      activeNotifications.set(tag, notif);
+    }
+    notif.onclose = () => {
+      if (tag && activeNotifications.get(tag) === notif) {
+        activeNotifications.delete(tag);
+      }
+    };
     notif.onclick = () => {
       try {
         window.focus();
